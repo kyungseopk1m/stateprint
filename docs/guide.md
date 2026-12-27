@@ -181,6 +181,21 @@ Field names, record IDs and labels can appear in failure messages.
 Keep sensitive data out of them.
 Errors from your callbacks propagate unchanged.
 
+On `main` (unreleased), each list in `error.message` shows up to five
+entries that fit in 200 UTF-16 code units of JSON. An ID is either shown
+in full or skipped. For example, if one of 5,000 deletions failed, the
+message might include
+
+```text
+Still present: [5000]
+Removed: [1,2,3,4,5] (+4994 more)
+Full lists in error.report.
+```
+
+Even a single very long ID can exceed the limit. Use `error.report` and
+`error.missingBefore` for the complete lists. Logging the whole error object
+can still print those arrays. Prefer `error.code` over matching message text.
+
 In TypeScript, check `error instanceof StateprintError` first. Then use
 `'changed' in error.report` for an update, `'created' in error.report` for
 an import or `'remaining' in error.report` for a deletion. On `main`,
