@@ -26,35 +26,37 @@ export class StateprintError extends Error {
       lines.push(`Matched on read ${report.firstMatchAttempt}, then changed before confirmation.`);
     }
     let code: StateprintError['code'];
-    if ('created' in report) {
-      const { created, missing, alreadyPresent } = report;
-      if (alreadyPresent.length) {
-        code = 'ALREADY_PRESENT';
-        lines.push(`Action skipped. Already present: ${JSON.stringify(alreadyPresent)}`);
+    if (missingBefore.length && ('created' in report || 'removed' in report)) {
+      code = 'MISSING_BEFORE';
+      lines.push(`Action skipped. Already absent: ${JSON.stringify(missingBefore)}`);
+      if ('created' in report && report.alreadyPresent.length) {
+        lines.push(`Already present: ${JSON.stringify(report.alreadyPresent)}`);
+      }
+    } else if ('created' in report && report.alreadyPresent.length) {
+      code = 'ALREADY_PRESENT';
+      lines.push(`Action skipped. Already present: ${JSON.stringify(report.alreadyPresent)}`);
+    } else if ('created' in report) {
+      const { created, missing, unexpectedlyRemoved } = report;
+      if (unexpectedlyRemoved?.length) {
+        code = 'UNEXPECTED_REMOVAL';
+        lines.push(`Expected to stay present: ${JSON.stringify(unexpectedlyRemoved)}`);
       } else {
         code = created.length ? 'PARTIAL_CREATION' : 'NOT_CREATED';
-        lines.push(
-          `Expected ${created.length + missing.length} creations, observed ${created.length}.`,
-          `Still missing: ${JSON.stringify(missing)}`,
-          `Created: ${JSON.stringify(created)}`,
-        );
+        lines.push(`Expected ${created.length + missing.length} creations, observed ${created.length}.`);
       }
+      if (missing.length) lines.push(`Still missing: ${JSON.stringify(missing)}`);
+      lines.push(`Created: ${JSON.stringify(created)}`);
     } else if ('removed' in report) {
       const { removed, remaining, unexpectedlyRemoved } = report;
-      if (missingBefore.length) {
-        code = 'MISSING_BEFORE';
-        lines.push(`Action skipped. Already absent: ${JSON.stringify(missingBefore)}`);
+      if (unexpectedlyRemoved?.length) {
+        code = 'UNEXPECTED_REMOVAL';
+        lines.push(`Expected to stay present: ${JSON.stringify(unexpectedlyRemoved)}`);
       } else {
-        if (unexpectedlyRemoved?.length) {
-          code = 'UNEXPECTED_REMOVAL';
-          lines.push(`Expected to stay present: ${JSON.stringify(unexpectedlyRemoved)}`);
-        } else {
-          code = removed.length === 0 ? 'NOT_REMOVED' : 'PARTIAL_REMOVAL';
-          lines.push(`Expected ${removed.length + remaining.length} deletions, observed ${removed.length}.`);
-        }
-        if (remaining.length) lines.push(`Still present: ${JSON.stringify(remaining)}`);
-        lines.push(`Removed: ${JSON.stringify(removed)}`);
+        code = removed.length === 0 ? 'NOT_REMOVED' : 'PARTIAL_REMOVAL';
+        lines.push(`Expected ${removed.length + remaining.length} deletions, observed ${removed.length}.`);
       }
+      if (remaining.length) lines.push(`Still present: ${JSON.stringify(remaining)}`);
+      lines.push(`Removed: ${JSON.stringify(removed)}`);
     } else {
       const { attempts, matched, mismatched, changed, alreadyMatched } = report;
       if (attempts === 0) {

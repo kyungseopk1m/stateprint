@@ -35,6 +35,30 @@ test('bulk create checks each target before and after a single request', async (
     }
   }
 
+  for (const retained of [['existing'], '*']) {
+    for (const replace of [false, true]) {
+      const scenario = replace ? 'replaces the collection' : 'adds to the collection';
+      await t.test(`retained ${JSON.stringify(retained)} · ${scenario}`, async (t) => {
+        const docs = await openDocuments(t, browser, { ids: ['existing'], replace });
+        const result = stateprint.verify({
+          ...(retained === '*' ? { readAll: docs.readAll } : { lookup: docs.lookup }),
+          action: () => docs.click('create'),
+          expect: { created: targets, retained },
+        });
+
+        const report = await expectReport(result, replace ? 'UNEXPECTED_REMOVAL' : null);
+        assert.deepEqual(report.created, targets);
+        assert.deepEqual(report.unexpectedlyRemoved, replace ? ['existing'] : []);
+        assert.deepEqual(docs.writes, [targets.map(id => ({ id, ok: true }))]);
+        assert.deepEqual(await docs.readAll(), replace ? targets : ['existing', ...targets]);
+        if (retained !== '*') {
+          const keys = [...targets, 'existing'];
+          assert.deepEqual(docs.lookups, [keys, keys]);
+        }
+      });
+    }
+  }
+
   await t.test('an existing document prevents the entire write', async (t) => {
     const docs = await openDocuments(t, browser, { ids: ['beta'] });
     const result = stateprint.verify({

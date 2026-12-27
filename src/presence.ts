@@ -7,8 +7,8 @@ export interface Presence<Id extends RecordId> {
   present: boolean;
 }
 
-// A server can return string IDs even when the selection is a tuple of string literals.
-type LookupId<Id extends RecordId> = Id extends string ? string : number;
+// Accept an exact generic ID as well as a server's wider string or number type.
+type LookupId<Id extends RecordId> = Id | (Id extends string ? string : number);
 
 export interface Lookup<Id extends RecordId> {
   /** Return one explicit presence result for each requested ID. */
@@ -30,7 +30,7 @@ export interface List<Id extends RecordId> {
   read?: never;
 }
 
-export function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: string): Set<Id> {
+function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: string): Set<Id> {
   if (!Array.isArray(ids)) throw new TypeError(`${source} must be an array of IDs.`);
   const result = new Set<Id>();
   for (const id of ids) {
@@ -62,7 +62,7 @@ function snapshotIds<Id extends RecordId>(
   return result;
 }
 
-export function presenceReader<Id extends RecordId>(
+function presenceReader<Id extends RecordId>(
   check: Lookup<Id> | List<Id>,
   targets: readonly Id[],
 ) {
@@ -106,4 +106,48 @@ export function presenceReader<Id extends RecordId>(
     }
     return present;
   };
+}
+
+export async function readBaseline<Id extends RecordId>(
+  check: (Lookup<Id> | List<Id>) & { expect: { retained?: readonly Id[] | '*' } },
+  ids: readonly Id[],
+  operation: 'created' | 'removed',
+) {
+  const selected = uniqueIds(ids, 'expect.' + operation);
+  if (!selected.size) {
+    const verb = operation === 'created' ? 'create' : 'remove';
+    throw new TypeError(`Select at least one ID to ${verb}.`);
+  }
+  const { retained } = check.expect;
+  const keep: Id[] = [];
+  if (retained === undefined && Object.hasOwn(check.expect, 'retained')) {
+    throw new TypeError("Provide IDs or '*' for expect.retained, or omit it.");
+  }
+  if (retained === '*') {
+    if (typeof check.readAll !== 'function') {
+      throw new TypeError("retained: '*' requires readAll().");
+    }
+  } else if (retained !== undefined) {
+    for (const id of uniqueIds(retained, 'expect.retained')) {
+      if (selected.has(id)) throw new TypeError(`An ID cannot be both ${operation} and retained.`);
+      keep.push(id);
+    }
+    if (!keep.length) throw new TypeError('Select at least one ID to retain.');
+  }
+
+  const targets = [...selected];
+  const requested = Object.freeze([...targets, ...keep]);
+  const read = presenceReader(check, requested);
+  const before = await read('before the action');
+  const required = operation === 'removed' ? requested : keep;
+  const missingBefore = required.filter((id) => !before.has(id));
+  if (retained === '*') {
+    for (const id of before) if (!selected.has(id)) keep.push(id);
+  }
+
+  function retention(after: ReadonlySet<Id>) {
+    if (retained === undefined) return {};
+    return { unexpectedlyRemoved: keep.filter((id) => !after.has(id)) };
+  }
+  return { targets, before, missingBefore, read, retention };
 }

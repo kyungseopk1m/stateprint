@@ -4,6 +4,7 @@ import {
   type CreationReport,
   type RecordId,
   type IdSnapshot,
+  type Presence,
   type RemovalCheck,
   type RemovalReport,
 } from 'stateprint';
@@ -58,6 +59,20 @@ const stringCreation: Promise<CreationReport<string>> = stateprint.verify({
   expect: { created: ['alpha', 'beta'] },
 });
 
+const guardedImport: Promise<CreationReport<string>> = stateprint.verify({
+  lookup: (ids) => fetchPresence(ids),
+  action() {},
+  expect: { created: ['alpha'], retained: ['gamma'] },
+});
+guardedImport.then((report) => {
+  const lost: readonly string[] | undefined = report.unexpectedlyRemoved;
+});
+stateprint.verify({ readAll: load, action() {}, expect: { created: [1], retained: '*' } });
+// @ts-expect-error A lookup cannot protect records outside its selection.
+stateprint.verify({ lookup: fetchPresence, action() {}, expect: { created: ['a'], retained: '*' } });
+// @ts-expect-error Protected records must come from the same collection.
+stateprint.verify({ readAll: load, action() {}, expect: { created: [1], retained: ['2'] } });
+
 const guarded = stateprint.verify({
   lookup(ids) {
     // The batch contains both deletion targets and explicitly protected records.
@@ -93,6 +108,8 @@ declare const colors: () => readonly ('red' | 'blue')[];
 stateprint.verify({ readAll: colors, action() {}, expect: { created: ['green'] } });
 // @ts-expect-error A protection key cannot widen the list's ID type.
 stateprint.verify({ readAll: colors, action() {}, expect: { removed: ['red'], retained: ['green'] } });
+// @ts-expect-error A protected ID cannot widen the list during creation either.
+stateprint.verify({ readAll: colors, action() {}, expect: { created: ['red'], retained: ['green'] } });
 // @ts-expect-error An impossible ID cannot be deleted.
 stateprint.verify({ readAll: colors, action() {}, expect: { removed: ['green'] } });
 
@@ -107,6 +124,25 @@ function remove<Id extends RecordId>(input: RemovalCheck<Id>): Promise<RemovalRe
 function create<Id extends RecordId>(input: CreationCheck<Id>): Promise<CreationReport<Id>> {
   return stateprint.verify(input);
 }
+
+function checkBatch<Id extends RecordId>(
+  lookup: (ids: readonly Id[]) => Promise<Presence<Id>[]>,
+  targets: readonly Id[],
+  retained: readonly Id[],
+) {
+  const created: Promise<CreationReport<Id>> = stateprint.verify({
+    lookup, action() {}, expect: { created: targets, retained },
+  });
+  const removed: Promise<RemovalReport<Id>> = stateprint.verify({
+    lookup, action() {}, expect: { removed: targets, retained },
+  });
+}
+
+const wrongId = (ids: readonly number[]) => ids.map(id => ({ id: String(id), present: true }));
+// @ts-expect-error A numeric lookup must return numeric IDs.
+stateprint.verify({ lookup: wrongId, action() {}, expect: { created: [1] } });
+// @ts-expect-error A numeric lookup must return numeric IDs.
+stateprint.verify({ lookup: wrongId, action() {}, expect: { removed: [1] } });
 
 declare const listTags: () => Promise<IdSnapshot<number>>;
 const tagReport: Promise<CreationReport<number>> = stateprint.verify({

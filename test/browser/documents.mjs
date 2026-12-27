@@ -27,7 +27,7 @@ const html = `
 export async function openDocuments(
   t,
   browser,
-  { ids = [], capacity = Infinity, cascade = false },
+  { ids = [], capacity = Infinity, cascade = false, replace = false },
 ) {
   const revisions = new Map(ids.map((id) => [id, 1]));
   const writes = [];
@@ -50,6 +50,7 @@ export async function openDocuments(
     if (req.method === 'POST' && (req.url === '/create' || req.url === '/delete')) {
       let body = '';
       for await (const chunk of req) body += chunk;
+      if (req.url === '/create' && replace) revisions.clear();
       const results = JSON.parse(body).map(({ id, rev }) => {
         if (req.url === '/create') {
           if (revisions.size >= capacity) return { id, error: 'quota' };

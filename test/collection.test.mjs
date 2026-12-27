@@ -9,13 +9,19 @@ test('ambiguous or invalid collections fail before a read or write', async () =>
   for (const ids of [[], [' '], [1, 1], [false], [1.5], [NaN], null, 2]) {
     await assert.rejects(stateprint.verify({ ...check, expect: { created: ids } }), TypeError);
     await assert.rejects(
+      stateprint.verify({ ...check, expect: { created: [0], retained: ids } }),
+      TypeError,
+    );
+    await assert.rejects(
       stateprint.verify({ ...check, expect: { removed: [0], retained: ids } }),
       TypeError,
     );
   }
   for (const expect of [
     { created: [1], removed: [2] },
-    { created: [1], retained: [2] },
+    { created: [1], retained: [1] },
+    { created: [1], retained: undefined },
+    { created: [1], retianed: [2] },
     { created: [1], saved: { id: 1 } },
     { removed: [1], retained: [1] },
     { removed: [1], retained: undefined },
@@ -24,10 +30,16 @@ test('ambiguous or invalid collections fail before a read or write', async () =>
   ]) {
     await assert.rejects(stateprint.verify({ ...check, expect }), TypeError);
   }
-  await assert.rejects(
-    stateprint.verify({ lookup: unexpected, action: unexpected, expect: { removed: [1], retained: '*' } }),
-    /requires readAll/,
-  );
+  for (const operation of ['created', 'removed']) {
+    await assert.rejects(
+      stateprint.verify({
+        lookup: unexpected,
+        action: unexpected,
+        expect: { [operation]: [1], retained: '*' },
+      }),
+      /requires readAll/,
+    );
+  }
 });
 
 test('a pre-existing ID prevents the entire creation without claiming a new record', async () => {
@@ -119,6 +131,121 @@ test('a creation rolled back before confirmation uses the final snapshot', async
     },
   );
   assert.deepEqual(rows, [[1, 2]]);
+});
+
+test('a missing protected ID stops an import even if a target also exists', async () => {
+  for (const existing of [[], ['a']]) {
+    await assert.rejects(
+      stateprint.verify({
+        readAll: () => [...existing, 'other'],
+        expect: { created: ['a', 'b'], retained: ['old'] },
+        action: unexpected,
+      }),
+      (error) => {
+        assert.equal(error.code, 'MISSING_BEFORE');
+        assert.equal('remaining' in error.report, false);
+        assert.deepEqual(error.missingBefore, ['old']);
+        assert.equal(error.report.attempts, 0);
+        assert.deepEqual(error.report.created, []);
+        assert.deepEqual(error.report.alreadyPresent, existing);
+        if (existing.length) assert.match(error.message, /Already present: \["a"\]/);
+        assert.doesNotMatch(error.message, /other/);
+        return true;
+      },
+    );
+  }
+});
+
+test('a guarded import skips existing targets and only needs its named records to survive', async () => {
+  const expect = { created: ['a'], retained: ['old'] };
+  await assert.rejects(
+    stateprint.verify({ readAll: () => ['a', 'old'], expect, action: unexpected }),
+    { code: 'ALREADY_PRESENT' },
+  );
+
+  const ids = ['old', 'unrelated'];
+  let writes = 0;
+  const report = await stateprint.verify({
+    readAll: () => ids,
+    action() { writes++; ids[1] = 'a'; },
+    expect,
+  });
+  assert.equal(writes, 1);
+  assert.deepEqual(report.created, ['a']);
+  assert.deepEqual(report.unexpectedlyRemoved, []);
+});
+
+test('a failed import reports both missing targets and lost records', async () => {
+  for (const created of [[], ['a']]) {
+    const retained = ['old'];
+    const rows = [['old', 'private'], created];
+    const missing = created.length ? ['b'] : ['a', 'b'];
+    let writes = 0;
+    await assert.rejects(
+      stateprint.verify({
+        readAll: () => rows.shift(),
+        expect: { created: ['a', 'b'], retained },
+        action() { writes++; retained.length = 0; },
+      }),
+      (error) => {
+        assert.equal(error.code, 'UNEXPECTED_REMOVAL');
+        assert.deepEqual(error.report.created, created);
+        assert.deepEqual(error.report.missing, missing);
+        assert.deepEqual(error.report.unexpectedlyRemoved, ['old']);
+        assert.ok(error.message.includes('Still missing: ' + JSON.stringify(missing)));
+        assert.doesNotMatch(error.message + JSON.stringify(error), /private/);
+        return true;
+      },
+    );
+    assert.equal(writes, 1);
+  }
+});
+
+test('an import needs new and original IDs together on both matching reads', async () => {
+  const rows = [[0], ['0'], [0, '0', 1], ['0']];
+  let writes = 0;
+  await assert.rejects(
+    stateprint.verify({
+      readAll() {
+        const ids = rows.shift();
+        return { ids, total: ids.length };
+      },
+      expect: { created: ['0'], retained: '*' },
+      action() { writes++; },
+      intervalMs: 1,
+      timeoutMs: 1000,
+      confirmAfterMs: 1,
+    }),
+    (error) => {
+      assert.equal(error.code, 'UNEXPECTED_REMOVAL');
+      assert.deepEqual(error.report.unexpectedlyRemoved, [0]);
+      assert.deepEqual(error.report.created, ['0']);
+      assert.deepEqual(error.report.missing, []);
+      assert.equal(error.report.firstMatchAttempt, 2);
+      assert.equal(error.report.attempts, 3);
+      assert.doesNotMatch(error.message, /Still missing/);
+      return true;
+    },
+  );
+  assert.equal(writes, 1);
+});
+
+test('a missing lookup row is not proof that a protected record disappeared', async () => {
+  let writes = 0;
+  await assert.rejects(
+    stateprint.verify({
+      lookup(ids) {
+        assert.ok(Object.isFrozen(ids));
+        assert.deepEqual(ids, ['a', 'old']);
+        if (writes) return [{ id: 'a', present: true }];
+        return [{ id: 'old', present: true }, { id: 'a', present: false }];
+      },
+      expect: { created: ['a'], retained: ['old'] },
+      action() { writes++; },
+    }),
+    /Incomplete lookup\(\) after the action/,
+  );
+  assert.equal(writes, 1);
 });
 
 test('an absent protected ID prevents a deletion', async () => {

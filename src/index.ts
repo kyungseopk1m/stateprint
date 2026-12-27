@@ -58,7 +58,7 @@ async function verify(check: CollectionCheck | UpdateInput) {
     return verifyUpdate(check);
   }
   if (isCreation(check)) {
-    checkKeys(expect, ['created']);
+    checkKeys(expect, ['created', 'retained']);
     return verifyCreation(check);
   }
   checkKeys(expect, ['removed', 'retained']);
