@@ -94,7 +94,8 @@ Errors from your callbacks propagate unchanged.
 
 In TypeScript, check `error instanceof StateprintError` first. Then use
 `'changed' in error.report` for an update, `'created' in error.report` for
-an import or `'remaining' in error.report` for a deletion.
+an import or `'remaining' in error.report` for a deletion. On `main`,
+`'unexpectedlyAdded' in error.report` identifies a [membership check](#protect-a-tag-list).
 
 | Code | What happened |
 | --- | --- |
@@ -221,6 +222,62 @@ go undetected. If a write has already run, Stateprint cannot undo it.
 | `NOT_CREATED` | All requested IDs are missing. |
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
 | `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
+
+### Protect a tag list
+
+Available on `main`. This check is unreleased.
+
+Removing a tag from a bookmark should leave the account's list of tags
+intact. In [linkding #1598](https://github.com/sissbruecker/linkding/issues/1598),
+typing an unknown tag in the removal form could create it. Checking only
+the edited bookmark misses that side effect.
+
+In this example app, the removal form is ready to submit. The test account
+has a single page of tags. Use stable, non-sensitive IDs for comparison.
+
+```ts
+import { stateprint } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Keep the same tags',
+  async readAll() {
+    const response = await page.request.get('/tags');
+    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+    const { count, results }: { count: number; results: { id: number }[] } =
+      await response.json();
+    return { ids: results.map(tag => tag.id), total: count };
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Remove tags' }).click();
+    await page.getByText('Bookmark updated', { exact: true }).waitFor();
+  },
+  expect: { unchanged: '*' },
+});
+```
+
+```text
+StateprintError: Keep the same tags
+Added: [4]
+```
+
+Read the complete list before and after the action. A plain array can hide
+a missing page. Include the [server total](#detect-incomplete-reads) to catch
+incomplete reads. Order can change.
+Even a swap that preserves the count fails with `COLLECTION_CHANGED`.
+Use `'unexpectedlyAdded' in error.report` to access both
+`unexpectedlyAdded` and `unexpectedlyRemoved`. Both arrays contain IDs.
+
+An unchanged list alone can pass when the action does nothing. Wait for the
+write to finish inside `action` and check the bookmark's own tags separately.
+A matching first read ends the check even with `timeoutMs`. Use
+[`confirmAfterMs`](#timing-and-failures) for one more read. Changes to the
+contents of a tag under the same ID are invisible to this check.
+
+### Upgrading from 0.2.0 (unreleased)
+
+The new `MembershipReport` widens `StateprintError.report`. If a final
+`else` used to mean deletion, check `'remaining' in error.report` explicitly.
+Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.
 
 ### Upgrading from 0.1.0
 

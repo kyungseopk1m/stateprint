@@ -4,6 +4,8 @@ import {
   type CreationReport,
   type RecordId,
   type IdSnapshot,
+  type MembershipCheck,
+  type MembershipReport,
   type Presence,
   type RemovalCheck,
   type RemovalReport,
@@ -124,6 +126,9 @@ function remove<Id extends RecordId>(input: RemovalCheck<Id>): Promise<RemovalRe
 function create<Id extends RecordId>(input: CreationCheck<Id>): Promise<CreationReport<Id>> {
   return stateprint.verify(input);
 }
+function protect<Id extends RecordId>(input: MembershipCheck<Id>): Promise<MembershipReport<Id>> {
+  return stateprint.verify(input);
+}
 
 function checkBatch<Id extends RecordId>(
   lookup: (ids: readonly Id[]) => Promise<Presence<Id>[]>,
@@ -145,6 +150,25 @@ stateprint.verify({ lookup: wrongId, action() {}, expect: { created: [1] } });
 stateprint.verify({ lookup: wrongId, action() {}, expect: { removed: [1] } });
 
 declare const listTags: () => Promise<IdSnapshot<number>>;
+const keepTags: MembershipCheck<number> = {
+  readAll: listTags,
+  action() {},
+  expect: { unchanged: '*' },
+};
+const membership: Promise<MembershipReport<number>> = stateprint.verify(keepTags);
+const names: Promise<MembershipReport<string>> = stateprint.verify({
+  readAll: () => ids,
+  action() {},
+  expect: { unchanged: '*' },
+});
+// @ts-expect-error New IDs cannot be discovered by looking up known IDs.
+stateprint.verify({ lookup: () => [], action() {}, expect: { unchanged: '*' } });
+// @ts-expect-error Collections can only be protected as a whole.
+stateprint.verify({ readAll: listTags, action() {}, expect: { unchanged: ['name'] } });
+// @ts-expect-error The collection cannot change and stay unchanged in the same check.
+stateprint.verify({ readAll: load, action() {}, expect: { unchanged: '*', created: [1] } });
+// @ts-expect-error Report IDs must keep the type from the reader.
+const invalidMembership: Promise<MembershipReport<string>> = stateprint.verify(keepTags);
 const tagReport: Promise<CreationReport<number>> = stateprint.verify({
   readAll: listTags,
   action() {},

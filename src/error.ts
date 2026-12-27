@@ -1,10 +1,12 @@
 import type { CreationReport } from './creation.js';
+import type { MembershipReport } from './membership.js';
 import type { RecordId } from './presence.js';
 import type { RemovalReport } from './removal.js';
 import type { UpdateReport } from './update.js';
 
 export class StateprintError extends Error {
   readonly code:
+    | 'COLLECTION_CHANGED'
     | 'ALREADY_PRESENT'
     | 'NOT_CREATED'
     | 'PARTIAL_CREATION'
@@ -18,7 +20,7 @@ export class StateprintError extends Error {
     | 'UNEXPECTED_CHANGE';
 
   constructor(
-    readonly report: CreationReport | RemovalReport | UpdateReport,
+    readonly report: CreationReport | MembershipReport | RemovalReport | UpdateReport,
     readonly missingBefore: readonly RecordId[] = [],
   ) {
     const lines = [report.name];
@@ -26,7 +28,12 @@ export class StateprintError extends Error {
       lines.push(`Matched on read ${report.firstMatchAttempt}, then changed before confirmation.`);
     }
     let code: StateprintError['code'];
-    if (missingBefore.length && ('created' in report || 'removed' in report)) {
+    if ('unexpectedlyAdded' in report) {
+      code = 'COLLECTION_CHANGED';
+      const { unexpectedlyAdded, unexpectedlyRemoved } = report;
+      if (unexpectedlyAdded.length) lines.push(`Added: ${JSON.stringify(unexpectedlyAdded)}`);
+      if (unexpectedlyRemoved.length) lines.push(`Removed: ${JSON.stringify(unexpectedlyRemoved)}`);
+    } else if (missingBefore.length && ('created' in report || 'removed' in report)) {
       code = 'MISSING_BEFORE';
       lines.push(`Action skipped. Already absent: ${JSON.stringify(missingBefore)}`);
       if ('created' in report && report.alreadyPresent.length) {

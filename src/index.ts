@@ -1,4 +1,9 @@
 import { verifyCreation, type CreationCheck, type CreationReport } from './creation.js';
+import {
+  verifyMembership,
+  type MembershipCheck,
+  type MembershipReport,
+} from './membership.js';
 import { verifyRemoval, type RemovalCheck, type RemovalReport } from './removal.js';
 import type { List, Lookup, RecordId } from './presence.js';
 import {
@@ -12,10 +17,15 @@ import {
 export { StateprintError } from './error.js';
 export type { IdSnapshot, Presence, RecordId } from './presence.js';
 export type { CreationCheck, CreationReport } from './creation.js';
+export type { MembershipCheck, MembershipReport } from './membership.js';
 export type { RemovalCheck, RemovalReport } from './removal.js';
 export type { UpdateCheck, UpdateReport } from './update.js';
 
-type CollectionCheck = RemovalCheck<RecordId> | CreationCheck<RecordId>;
+type CollectionCheck = RemovalCheck<RecordId> | CreationCheck<RecordId> | MembershipCheck<RecordId>;
+
+function isMembership(check: CollectionCheck): check is MembershipCheck<RecordId> {
+  return Object.hasOwn(check.expect, 'unchanged');
+}
 
 function isCreation(check: CollectionCheck): check is CreationCheck<RecordId> {
   return Object.hasOwn(check.expect, 'created');
@@ -43,6 +53,9 @@ function verify<Id extends RecordId>(
 function verify<Id extends RecordId>(
   check: CreationCheck<NoInfer<Id>> & Reader<Id>,
 ): Promise<CreationReport<Id>>;
+function verify<Id extends RecordId>(
+  check: MembershipCheck<Id>,
+): Promise<MembershipReport<Id>>;
 // An open contextual type lets inline read() methods infer their own return shape.
 function verify<Row extends object = Record<string, FieldValue>>(
   check: UpdateCheck<Row>,
@@ -57,13 +70,17 @@ async function verify(check: CollectionCheck | UpdateInput) {
     }
     return verifyUpdate(check);
   }
+  if (isMembership(check)) {
+    checkKeys(expect, ['unchanged']);
+    return verifyMembership(check);
+  }
   if (isCreation(check)) {
     checkKeys(expect, ['created', 'retained']);
     return verifyCreation(check);
   }
   checkKeys(expect, ['removed', 'retained']);
   if (!Object.hasOwn(expect, 'removed')) {
-    throw new TypeError('Provide expect.created or expect.removed for a collection.');
+    throw new TypeError('Provide expect.created, expect.removed or expect.unchanged for a collection.');
   }
   return verifyRemoval(check);
 }

@@ -62,24 +62,28 @@ function snapshotIds<Id extends RecordId>(
   return result;
 }
 
+export function listReader<Id extends RecordId>(readAll: List<Id>['readAll']) {
+  let expectsArray: boolean | undefined;
+  return async (phase: string) => {
+    const snapshot = await readAll();
+    const source = 'readAll() ' + phase;
+    const ids = snapshotIds(snapshot, source);
+    const isArray = Array.isArray(snapshot);
+    expectsArray ??= isArray;
+    if (expectsArray !== isArray) {
+      throw new TypeError(`${source} must use the same format as the initial read.`);
+    }
+    return ids;
+  };
+}
+
 function presenceReader<Id extends RecordId>(
   check: Lookup<Id> | List<Id>,
   targets: readonly Id[],
 ) {
   const { lookup, readAll } = check;
   if (lookup === undefined && typeof readAll === 'function') {
-    let expectsArray: boolean | undefined;
-    return async (phase: string) => {
-      const snapshot = await readAll();
-      const source = 'readAll() ' + phase;
-      const ids = snapshotIds(snapshot, source);
-      const isArray = Array.isArray(snapshot);
-      expectsArray ??= isArray;
-      if (expectsArray !== isArray) {
-        throw new TypeError(`${source} must use the same format as the initial read.`);
-      }
-      return ids;
-    };
+    return listReader(readAll);
   }
   if (typeof lookup !== 'function' || readAll !== undefined) {
     throw new TypeError('Provide either lookup(ids) or readAll().');

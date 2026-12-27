@@ -58,6 +58,7 @@ just `city`. Leave out fields like `updatedAt` that change on every save.
 
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
+- [Catch an unexpected tag created by a removal](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#protect-a-tag-list) (unreleased)
 - [Retry a slow write or check for a rollback](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
 - [Reproduce a partial write in CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples#reproduce-a-partial-delete-in-couchdb)
 

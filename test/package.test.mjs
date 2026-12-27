@@ -79,6 +79,11 @@ const page = {
         if (clicked) keys.push('alpha');
         if (clicked && !fail) keys.push('beta');
         body = { count: keys.length, results: keys.map(slug => ({ slug })) };
+      } else if (path === '/tags') {
+        button = 'Remove tags';
+        notice = 'Bookmark updated';
+        const ids = clicked && fail ? [1, 2, 3, 4] : [1, 2, 3];
+        body = { count: ids.length, results: ids.map(id => ({ id })) };
       } else throw new Error('Unexpected request: ' + path);
       return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
     },
@@ -104,7 +109,9 @@ async function checkExamples(cwd) {
   const blocks = [...examples.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
     /^import .* from ['"]stateprint['"]/.test(code),
   );
-  const codes = new Set(['UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION']);
+  const codes = new Set([
+    'UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION', 'COLLECTION_CHANGED',
+  ]);
   assert.equal(blocks.length, codes.size);
   const files = blocks.map(([, code], i) => {
     const file = join(cwd, `example-${i}.mts`);
@@ -124,6 +131,7 @@ async function checkExamples(cwd) {
       assert.ok(codes.delete(error.code), `Unexpected error: ${error}`);
       if ('changed' in error.report) assert.equal(error.code, 'UNEXPECTED_CHANGE');
       else if ('created' in error.report) assert.equal(error.code, 'PARTIAL_CREATION');
+      else if ('unexpectedlyAdded' in error.report) assert.equal(error.code, 'COLLECTION_CHANGED');
       else assert.equal(error.code, 'PARTIAL_REMOVAL');
       assert.ok(
         examples.includes('```text\n' + error + '\n```'),
