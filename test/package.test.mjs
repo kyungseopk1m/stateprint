@@ -314,6 +314,21 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.license, 'MIT');
   assert.deepEqual(Object.keys(manifest.dependencies ?? {}), []);
+  assert.equal(manifest.bin.stateprint, 'dist/cli.js');
+  const cli = join(installed, manifest.bin.stateprint);
+  assert.match(execFileSync(process.execPath, [cli, '--help'], { cwd, encoding: 'utf8' }), /--dry-run/);
+  const spec = join(cwd, 'sample.spec.ts');
+  writeFileSync(spec, `import {test, expect} from 'playwright/test';
+    test('edit', async ({page}) => {
+      await page.goto('/edit');
+      await page.getByLabel('City').fill('Oslo');
+      await page.getByLabel('Name').fill('Lee');
+      await page.getByText('Save').click();
+    });`);
+  symlinkSync(dirname(dirname(tsc)), join(cwd, 'node_modules/typescript'), 'junction');
+  execFileSync(process.execPath, [cli, 'generate', spec, '--write'], { cwd });
+  assert.match(readFileSync(join(cwd, 'sample.stateprint.spec.ts'), 'utf8'), /spOverlap/);
+
   for (const file of ['LICENSE', 'README.md']) {
     assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(root, file)));
   }

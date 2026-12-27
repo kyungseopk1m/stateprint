@@ -12,9 +12,28 @@ and after one action in your Playwright test.
 npm install -D stateprint
 ```
 
-Requires Node.js 22 or later. Includes TypeScript types and has no runtime dependencies.
+Requires Node.js 22 or later. The assertion library includes TypeScript types and has no runtime dependencies.
 For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
+
+## Generate a two-tab check (experimental)
+
+Can an old editor undo a newer save? For a test that fills two text fields
+and clicks Save, check whether Stateprint can generate four Playwright checks.
+
+```sh
+npm install -D typescript5@npm:typescript@5.9.3
+npx stateprint generate tests/profile.spec.ts --title "edit profile"
+```
+
+Skip the compiler install if your project already uses TypeScript 5.9.
+Add `--write` to create `tests/profile.stateprint.spec.ts`. The CLI reads
+the source without running it. Review the output before Playwright discovers
+it. Each check needs a fresh disposable record and an editor that opens
+directly at the same URL. Later assertions and cleanup are omitted by default.
+Keep the original test.
+
+[Supported patterns, cleanup and interpreting failures](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md)
 
 ## Add a check to an existing Playwright test
 
@@ -128,10 +147,10 @@ If the name was already Sam, Stateprint skips the click and reports
 
 - [Check two records in the same read](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-two-records-in-the-same-read)
 - [Try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground)
-- [Protect arrays and nested fields](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#compare-arrays-and-nested-fields) (unreleased)
+- [Protect arrays and nested fields](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#compare-arrays-and-nested-fields) (since 0.3.0)
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
-- [Catch an unexpected tag created by a removal](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#protect-a-tag-list) (unreleased)
+- [Catch an unexpected tag created by a removal](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#protect-a-tag-list) (since 0.3.0)
 - [Retry a slow write or check for a rollback](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
 - [Reproduce a partial write in CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples#reproduce-a-partial-delete-in-couchdb)
 

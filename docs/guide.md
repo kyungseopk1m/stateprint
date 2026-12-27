@@ -86,7 +86,7 @@ a consistent read.
 
 ### Compare arrays and nested fields
 
-Available on `main`. This option is unreleased.
+Available since 0.3.0.
 
 One tab adds a tag to a bookmark. Another still has the old list of tags.
 Saving a new title from the older tab can drop the tag. Use
@@ -222,7 +222,7 @@ a mismatch. Each retry checks the entire snapshot. The clock starts when
 timeouts in your callbacks. A read that starts in time can finish later and
 its result still counts.
 
-On `main` (unreleased), a retry must start before the deadline. Stateprint
+Since 0.3.0, a retry must start before the deadline. Stateprint
 waits `intervalMs` (default 100) after each mismatch. If there's too little
 time for the delay or the timer resumes at or past the deadline, the check
 fails with the last mismatch. For example, with `timeoutMs: 70` and the
@@ -243,7 +243,7 @@ Field names, record IDs and labels can appear in failure messages.
 Keep sensitive data out of them.
 Errors from your callbacks propagate unchanged.
 
-On `main` (unreleased), each list in `error.message` shows up to five
+Since 0.3.0, each list in `error.message` shows up to five
 entries that fit in 200 UTF-16 code units of JSON. An ID is either shown
 in full or skipped. For example, if one of 5,000 deletions failed, the
 message might include
@@ -260,7 +260,7 @@ can still print those arrays. Prefer `error.code` over matching message text.
 
 In TypeScript, check `error instanceof StateprintError` first. Then use
 `'changed' in error.report` for an update, `'created' in error.report` for
-an import or `'remaining' in error.report` for a deletion. On `main`,
+an import or `'remaining' in error.report` for a deletion. In 0.3.0,
 `'unexpectedlyAdded' in error.report` identifies a [membership check](#protect-a-tag-list).
 
 | Code | What happened |
@@ -347,7 +347,7 @@ Use your app's ID type, including any literal union.
 
 Import the type you need from `stateprint`. For example, use
 `CreationCheck<Id>` for imports or `UpdateCheck<Profile>` for a flat
-profile. On `main` (unreleased), use `JsonUpdateCheck<Bookmark>` for
+profile. Since 0.3.0, use `JsonUpdateCheck<Bookmark>` for
 [JSON fields](#compare-arrays-and-nested-fields) and `MembershipCheck<Id>`
 for [an unchanged collection](#protect-a-tag-list).
 
@@ -414,7 +414,7 @@ go undetected. If a write has already run, Stateprint cannot undo it.
 | `NOT_CREATED` | All requested IDs are missing. |
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
 | `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
-| `COLLECTION_CHANGED` | A [membership check](#protect-a-tag-list) found added or missing IDs (unreleased). |
+| `COLLECTION_CHANGED` | A [membership check](#protect-a-tag-list) found added or missing IDs. |
 
 ### Remove a tag from one of two records
 
@@ -439,7 +439,7 @@ two GETs.
 
 ### Protect a tag list
 
-Available on `main`. This check is unreleased.
+Available since 0.3.0.
 
 Removing a tag from a bookmark should leave the account's list of tags
 intact. In [linkding #1598](https://github.com/sissbruecker/linkding/issues/1598),
@@ -491,9 +491,9 @@ A matching first read ends the check even with `timeoutMs`. Use
 [`confirmAfterMs`](#timing-and-failures) for one more read. Changes to the
 contents of a tag under the same ID are invisible to this check.
 
-### Upgrading from 0.2.0 (unreleased)
+### Upgrading from 0.2.0
 
-On `main`, `verify` checks the object's own string keys. An unknown option
+In 0.3.0, `verify` checks the object's own string keys. An unknown option
 throws a `TypeError` before the first read or write. Version 0.2.0 silently
 ignores it. Check the spelling of `confirmAfterMs` and put `unchanged` or
 `retained` inside `expect`.
@@ -521,7 +521,7 @@ await stateprint.verify({
 ```
 
 Version 0.2.0 treats `unchanged: undefined` as if you omitted the option.
-On `main`, this throws a `TypeError` before the first read, just like
+In 0.3.0, this throws a `TypeError` before the first read, just like
 `retained: undefined`. If your field list comes from a fixture, check that
 it loaded. To check only the saved fields, omit `unchanged` or pass `[]`.
 
@@ -530,7 +530,7 @@ The new `MembershipReport` widens `StateprintError.report`. If a final
 Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.
 
 Version 0.2.0 can shorten the last retry delay and start a read after the
-deadline. On `main`, a retry needs time for the full delay before the
+deadline. In 0.3.0, a retry needs time for the full delay before the
 [deadline](#timing-and-failures). If a check relied on that final read,
 increase `timeoutMs` or lower `intervalMs`.
 
