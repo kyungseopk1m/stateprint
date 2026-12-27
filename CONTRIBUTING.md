@@ -32,7 +32,7 @@ npm run demo:playwright
   runs publint in strict mode.
 - `npm run test:browser` uses Chromium with local HTTP servers and an
   offline HTML file. The test data is disposable.
-- `npm run demo:playwright` runs the [two-tab example](examples/playwright/save.spec.mjs) with Playwright Test.
+- `npm run demo:playwright` runs the [two-tab editor](examples/playwright/save.spec.mjs) and, when SQLite is enabled, the [delete example](examples/playwright/delete.spec.mjs) with Playwright Test.
 - `npm run demo:couchdb` is optional. It starts its own local Docker
   container. Use it to compare the results with real CouchDB batch writes.
 

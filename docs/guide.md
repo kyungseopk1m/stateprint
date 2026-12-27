@@ -39,6 +39,51 @@ a string cannot recover the lost digits.
 The report lists field names in `matched`, `mismatched`, `alreadyMatched`
 and `changed`. Stateprint keeps field values out of the report.
 
+### Check two records in the same read
+
+A bulk editor changes the category of products 1 and 2. Both titles must
+survive. Two separate polls can pass even if the first product reverts
+before the second changes. Read both products together and retry the
+whole comparison.
+
+Here `listProducts()` fetches a fresh snapshot of the two products in one
+request, rejects API errors and returns rows with numeric IDs and string
+fields. `saveCategories()` submits the edit and waits for completion.
+Use the same import as in the [save example](../README.md#check-a-save).
+
+```ts
+await stateprint.verify({
+  async read() {
+    const rows = await listProducts();
+    const first = rows.find(row => row.id === 1);
+    const second = rows.find(row => row.id === 2);
+    if (rows.length !== 2 || !first || !second) throw new Error('Expected products 1 and 2');
+    return {
+      firstTitle: first.title,
+      secondTitle: second.title,
+      firstCategory: first.category,
+      secondCategory: second.category,
+    };
+  },
+  action: saveCategories,
+  expect: {
+    saved: { firstCategory: 'green', secondCategory: 'green' },
+    unchanged: '*',
+  },
+  timeoutMs: 2000,
+});
+```
+
+Each retry reads both categories and both titles without repeating the
+write. If both categories already match, Stateprint skips the write.
+To check whether *each* product changed, assert the starting categories
+in your setup.
+
+A single response is only as consistent as the API behind it. If endpoints
+return different revisions, fetching them with `Promise.all` cannot give you
+a single snapshot. Use a shared revision or a server query that guarantees
+a consistent read.
+
 ### Compare arrays and nested fields
 
 Available on `main`. This option is unreleased.

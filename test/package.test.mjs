@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { isBuiltin } from 'node:module';
@@ -153,6 +154,72 @@ function checkQuickStart(cwd, readme) {
   }
 }
 
+async function checkExistingTests(cwd, readme, guide) {
+  function snippet(markdown, heading) {
+    const section = markdown.split(heading + '\n')[1].split('\n##')[0];
+    return section.match(/^```ts\n([\s\S]*?)^```/m)[1];
+  }
+  const deletion = snippet(readme, '## Add a check to an existing Playwright test');
+  const products = snippet(guide, '### Check two records in the same read');
+  const file = join(cwd, 'existing.mts');
+  writeFileSync(file, `
+    import { stateprint } from 'stateprint';
+    export async function remove(listDocumentIds: () => string[], deleteSelected: () => void) {
+      ${deletion}
+    }
+    type Product = { id: number; title: string; category: string };
+    export async function edit(listProducts: () => Promise<Product[]>, saveCategories: () => void) {
+      ${products}
+    }
+  `);
+  execFileSync(process.execPath, [
+    tsc, '--strict', '--target', 'ES2022', '--module', 'NodeNext', file,
+  ], { cwd, stdio: 'inherit' });
+  const { remove, edit } = await import(pathToFileURL(join(cwd, 'existing.mjs')));
+  for (const cascade of [false, true]) {
+    let ids = ['alpha', 'beta', 'gamma'];
+    let writes = 0;
+    const check = remove(() => ids, () => {
+      writes++;
+      ids = cascade ? [] : ['gamma'];
+    });
+    if (cascade) await assert.rejects(check, { code: 'UNEXPECTED_REMOVAL' });
+    else await check;
+    assert.equal(writes, 1);
+  }
+
+  const first = { id: 1, title: 'One', category: 'blue' };
+  const second = { id: 2, title: 'Two', category: 'blue' };
+  const green = (row) => ({ ...row, category: 'green' });
+  for (const initial of [[first], [first, first], [first, second, second]]) {
+    await assert.rejects(edit(async () => initial, () => assert.fail('unexpected write')), {
+      message: 'Expected products 1 and 2',
+    });
+  }
+  let overwritten = 0;
+  await assert.rejects(
+    edit(async () => overwritten
+      ? [green({ ...first, title: 'Lost' }), green({ ...second, title: 'Lost' })]
+      : [first, second], () => overwritten++),
+    (error) => {
+      assert.equal(error.code, 'UNEXPECTED_CHANGE');
+      assert.deepEqual(error.report.changed, ['firstTitle', 'secondTitle']);
+      return true;
+    },
+  );
+  assert.equal(overwritten, 1);
+  let writes = 0;
+  const snapshots = [
+    [first, second],
+    [green(first), second],
+    [green(second), first],
+    [green(second), green(first)],
+  ];
+  await edit(async () => snapshots.shift(), () => writes++);
+  assert.equal(snapshots.length, 0, 'both categories must match on the same read');
+  assert.equal(writes, 1);
+}
+
 async function checkExamples(cwd) {
   const readme = readFileSync(join(cwd, 'node_modules/stateprint/README.md'), 'utf8').replaceAll(
     '\r\n',
@@ -160,6 +227,7 @@ async function checkExamples(cwd) {
   );
   checkQuickStart(cwd, readme);
   const guide = readFileSync(join(root, 'docs/guide.md'), 'utf8').replaceAll('\r\n', '\n');
+  await checkExistingTests(cwd, readme, guide);
   const examples = [readme, guide].join('\n');
   const blocks = [...examples.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
     /^import .* from ['"]stateprint['"]/.test(code),
@@ -261,6 +329,18 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     execFileSync(process.execPath, ['--unhandled-rejections=strict', 'consumer.' + ext], options);
   }
   await t.test('README and guide examples match the installed package', () => checkExamples(cwd));
+  await t.test('the standalone Playwright spec runs outside the repo', { skip: !isBuiltin('node:sqlite') }, () => {
+    // Reuse the installed runner without contacting the registry or downloading a browser.
+    const runner = dirname(fileURLToPath(import.meta.resolve('playwright')));
+    symlinkSync(runner, join(cwd, 'node_modules/playwright'), 'junction');
+    copyFileSync(join(root, 'examples/playwright/delete.spec.mjs'), join(cwd, 'delete.spec.mjs'));
+    const result = execFileSync(process.execPath, [
+      join(runner, 'cli.js'), 'test', 'delete.spec.mjs', '--workers=1', '--reporter=json',
+    ], { cwd, encoding: 'utf8' });
+    const { stats } = JSON.parse(result);
+    assert.equal(stats.expected, 2);
+    assert.equal(stats.skipped, 0);
+  });
   await t.test('the SQLite examples match the documented output', { skip: !isBuiltin('node:sqlite') }, () => {
     copyFileSync(join(root, 'examples/sqlite.mjs'), join(cwd, 'sqlite.mjs'));
     const output = execFileSync(process.execPath, ['sqlite.mjs'], { cwd, encoding: 'utf8' });

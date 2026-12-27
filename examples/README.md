@@ -1,6 +1,32 @@
 # Stateprint examples
 
-These examples run from a local checkout of [Stateprint](../README.md) on Node.js 22 or later.
+Use Node.js 22 or later. The first example runs in your project. The rest
+use a local checkout of [Stateprint](../README.md).
+
+## Try a delete without a browser
+
+Already using Playwright Test? Copy [delete.spec.mjs](./playwright/delete.spec.mjs)
+into your test directory. Use Node 22.13+ or 24+ with `node:sqlite` enabled.
+The example imports `playwright/test`. If your project only exposes
+`@playwright/test`, use that import instead.
+
+```sh
+npm install -D stateprint
+npx playwright test delete.spec.mjs
+```
+
+The spec itself needs no browser or server. Your project's file patterns,
+setup and configured projects still apply. Both tests should pass in each
+project that runs the spec. Each creates an in-memory SQLite database and deletes
+`alpha` and `beta`. With `ON DELETE SET NULL`, the child document `gamma`
+survives. With `ON DELETE CASCADE`, it disappears too. The second test
+checks the error code and the lost ID. To see the failure in your own
+reporter, replace the entire `if (cascade) ... else ...` block with
+`await check();`.
+
+For your own test, keep the `verify` call and substitute your ID reader,
+delete action and selection. If either function needs a receiver, wrap
+it in a callback such as `() => editor.deleteSelected()`.
 
 ## Two tabs, one lost edit
 
@@ -17,7 +43,7 @@ npm run demo:playwright
 ```
 
 One tab changes the city from London to Paris. The other still shows London.
-It saves the name Sam and displays **Profile saved**. All four tests should
+It saves the name Sam and displays **Profile saved**. All four editor tests should
 pass. The first three reproduce the overwrite and the last one checks the fix.
 
 1. The toast appears and the name is correct, even though Paris is gone.
@@ -26,7 +52,8 @@ pass. The first three reproduce the overwrite and the last one checks the fix.
 4. Sending only the edited name leaves Paris intact.
 
 The third test catches the expected error and prints it. The run should
-end with `4 passed`.
+end with `6 passed` including the two SQLite tests, or `4 passed` and two
+skips if SQLite is unavailable.
 
 ```text
 Expected failure (UNEXPECTED_CHANGE)

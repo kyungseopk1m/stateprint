@@ -16,6 +16,37 @@ Requires Node.js 22 or later. Includes TypeScript types and has no runtime depen
 For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
 
+## Add a check to an existing Playwright test
+
+Your test selects two documents, calls `await deleteSelected()` and checks
+that both are gone. What if the same click also deleted a third?
+
+Add `import { stateprint } from 'stateprint';` to your spec. Replace the
+delete call and the assertions on stored IDs with this block. Keep your UI
+assertions. If you previously polled for the deletion, [set a timeout](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
+such as `timeoutMs: 2000`. The default is one read after the action.
+
+```ts
+await stateprint.verify({
+  readAll: listDocumentIds,
+  action: deleteSelected,
+  expect: { removed: ['alpha', 'beta'], retained: '*' },
+});
+```
+
+- `listDocumentIds()` fetches **all** stored IDs on each call. A filtered
+  view can make an archived document look deleted.
+- `deleteSelected()` clicks and waits for completion. Pass the function
+  without calling it. Stateprint skips the click if either ID is already missing.
+- `retained: '*'` protects every other original ID. New IDs are allowed.
+
+For paginated APIs, fetch every page and [check the total](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#detect-incomplete-reads).
+If you can only [look up specific IDs](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete),
+name the ones to protect with `retained: ['gamma']`.
+
+[Try the check in a single Playwright spec](https://github.com/kyungseopk1m/stateprint/tree/main/examples#try-a-delete-without-a-browser)
+using in-memory SQLite. Stateprint needs no Playwright plugin.
+
 ## Try it in Node
 
 An import adds both products you asked for and drops one you already had.
@@ -50,15 +81,10 @@ A stale form can save the right name and overwrite a teammate's change to
 the city. [Run the two-tab example](https://github.com/kyungseopk1m/stateprint/tree/main/examples#two-tabs-one-lost-edit)
 or adapt the snippet below.
 
-The [local editor](https://github.com/kyungseopk1m/stateprint/blob/main/examples/playwright/profile.mjs)
-exports `startProfile()`. Use `const app = await startProfile()` and
-`await browser.newContext({ baseURL: app.baseURL })`. Open `/?full` in one
-tab, then save Paris as the city in a second tab at `/`. In the first tab,
-fill the name field with Sam and run the check below. Close the context
-and call `app.close()` in your test's cleanup.
-
-Import Stateprint at the top of your spec. Put the `verify` call inside
-the test. Adapt the read to your API, including errors returned with HTTP 200.
+Put the import at the top of your spec and the call inside your test.
+This example uses Playwright's `page` fixture and a configured `baseURL`.
+Fill in Sam before running the check. Adapt the endpoint and error format,
+including errors returned with HTTP 200.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -100,6 +126,7 @@ If the name was already Sam, Stateprint skips the click and reports
 
 ## Learn more
 
+- [Check two records in the same read](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-two-records-in-the-same-read)
 - [Try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground)
 - [Protect arrays and nested fields](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#compare-arrays-and-nested-fields) (unreleased)
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
