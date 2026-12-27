@@ -53,7 +53,7 @@ just `city`. Leave out fields like `updatedAt` that change on every save.
 
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
 - [Retry a slow write or check for a rollback](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
-- [Run the offline demo or try CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples)
+- [Try the offline demo, SQLite or CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples)
 - [Preview the unreleased collection checks](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#collection-checks-on-main)
 
 [Contributing](https://github.com/kyungseopk1m/stateprint/blob/main/CONTRIBUTING.md) · [Security](https://github.com/kyungseopk1m/stateprint/security/policy) · [MIT license](https://github.com/kyungseopk1m/stateprint/blob/main/LICENSE)

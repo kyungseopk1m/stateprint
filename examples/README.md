@@ -1,6 +1,6 @@
 # Stateprint examples
 
-Both examples use the local checkout of [Stateprint](../README.md) and Node.js 22 or later.
+These examples run from a local checkout of [Stateprint](../README.md) on Node.js 22 or later.
 
 ## Offline playground
 
@@ -19,6 +19,32 @@ setup is needed.
 2. Turn it back on. Stateprint identifies `city` as the field that changed.
 3. Choose **Name only** to see the fix, or **Lost write** to simulate a save
    that never took effect.
+
+## Catch a lost row in SQLite
+
+A product import adds IDs 2 and 3. When the new product uses the same SKU
+as product 1, SQLite's [INSERT OR REPLACE](https://www.sqlite.org/lang_conflict.html)
+removes the older row. Both new IDs exist, so checking `created` alone passes.
+
+Run the [example](./sqlite.mjs) from the repository root with
+[node:sqlite](https://nodejs.org/api/sqlite.html) enabled (Node.js 22.13+ or 24+).
+Each run uses a fresh in-memory database.
+
+```sh
+npm ci
+npm run build
+node examples/sqlite.mjs
+```
+
+```text
+New SKUs, with retained · PASS · IDs [1,2,3]
+Reused SKU, created only · PASS · IDs [2,3]
+Reused SKU, with retained · UNEXPECTED_REMOVAL · IDs [2,3]
+```
+
+The last two runs execute the same SQL. Adding `retained: '*'` to the
+expectation makes the test fail when ID 1 disappears. It does not undo
+the import.
 
 ## Reproduce a partial delete in CouchDB
 

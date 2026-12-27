@@ -138,7 +138,7 @@ await stateprint.verify({
     await page.getByRole('button', { name: 'Import documents' }).click();
     await page.getByText('Import complete', { exact: true }).waitFor();
   },
-  expect: { created: ['alpha', 'beta'] },
+  expect: { created: ['alpha', 'beta'], retained: '*' },
 });
 ```
 
@@ -149,14 +149,20 @@ Still missing: ["beta"]
 Created: ["alpha"]
 ```
 
+Here `retained: '*'` also checks that every existing document is still
+present. Omit it to check only the new IDs. The [SQLite example](../examples/README.md#catch-a-lost-row-in-sqlite)
+shows why both new IDs can appear while an older row disappears.
+
 Match the server's ID types exactly. If `readAll()` returns `[1]` and you ask
 for `'1'`, the string key is absent and Stateprint will run the action.
 
 If any key already exists, Stateprint skips the action. A successful check
 requires every key to appear in the same read. For large collections, use
 `lookup(ids)` with explicit presence results as in the [deletion example](#check-a-bulk-delete).
-A creation check verifies presence only. Use isolated data so another writer
-cannot create the same key during the test.
+
+Use isolated test data. Stateprint cannot tell who wrote a record. Another
+writer could create a target and make the check pass, or delete an unrelated
+row and trigger `UNEXPECTED_REMOVAL` when you use `retained: '*'`.
 
 ### Detect incomplete reads
 
@@ -192,21 +198,30 @@ Add `retained` to the [bulk delete](#check-a-bulk-delete) expectation.
 const expect = { removed: ['alpha', 'beta'], retained: ['gamma'] };
 ```
 
-To opt out, omit `retained`. An empty list or explicit `undefined` is invalid.
-Both readers support explicit protection. A lookup receives the deletion
-targets followed by the protected IDs. Both groups must exist before the
-action or the check stops with `MISSING_BEFORE`.
+Use `retained` with either `created` or `removed`. Each protected ID must be
+distinct from the targets. An empty list or explicit `undefined` is invalid.
 
-With a complete `readAll()` snapshot, `retained: '*'` protects all other IDs
-present before the action. New IDs are ignored. The check compares
-membership only. A replacement under the same ID can go undetected.
+- With either reader, name the IDs to keep, for example
+  `{ created: ['alpha'], retained: ['gamma'] }`. A lookup receives the
+  targets first, then the protected IDs. Return one row for each.
+- With a complete `readAll()`, use `retained: '*'` to protect every initial
+  ID except the deletion targets. Unrelated new IDs are ignored.
+
+If a protected ID is absent before the action, the check skips the write
+with `MISSING_BEFORE`. For imports, see `report.alreadyPresent` for any
+targets that also existed. After the action, a missing protected ID takes
+precedence over a partial write. Inspect `report.unexpectedlyRemoved`
+together with `report.missing` for imports or `report.remaining` for deletes.
+
+The check compares membership only. Replacing a row under the same ID can
+go undetected. If a write has already run, Stateprint cannot undo it.
 
 | Code | What happened |
 | --- | --- |
 | `ALREADY_PRESENT` | Creation skipped. See `report.alreadyPresent`. |
 | `NOT_CREATED` | All requested IDs are missing. |
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
-| `UNEXPECTED_REMOVAL` | Protected IDs disappeared. See `report.unexpectedlyRemoved` and check `report.remaining` for partial failure. |
+| `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
 
 ### TypeScript migration notes
 
@@ -214,5 +229,7 @@ If you call `readAll` through a `RemovalCheck` type, its result can now be an
 array or an `IdSnapshot`. Use `'ids' in result` to narrow the object form.
 Functions that declare their own array return type can keep it.
 
-When handling a `StateprintError` in TypeScript, check `'created' in error.report`
-before assuming that a non-deletion report describes an update.
+When handling a `StateprintError`, check `'created' in error.report` for an
+import, `'remaining' in error.report` for a deletion, or `'changed' in error.report`
+for an update. Imports and deletions can both report `MISSING_BEFORE` or
+`UNEXPECTED_REMOVAL` and both can include `report.unexpectedlyRemoved`.

@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -74,7 +75,9 @@ const page = {
       } else if (path === '/documents') {
         button = 'Import documents';
         notice = 'Import complete';
-        const keys = !clicked ? [] : fail ? ['alpha'] : ['alpha', 'beta'];
+        const keys = ['existing'];
+        if (clicked) keys.push('alpha');
+        if (clicked && !fail) keys.push('beta');
         body = { count: keys.length, results: keys.map(slug => ({ slug })) };
       } else throw new Error('Unexpected request: ' + path);
       return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
@@ -170,4 +173,10 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     execFileSync(process.execPath, ['--unhandled-rejections=strict', 'consumer.' + ext], options);
   }
   await t.test('README and guide examples match the installed package', () => checkExamples(cwd));
+  await t.test('the SQLite example catches a replaced row', { skip: !isBuiltin('node:sqlite') }, () => {
+    copyFileSync(join(root, 'examples/sqlite.mjs'), join(cwd, 'sqlite.mjs'));
+    const output = execFileSync(process.execPath, ['sqlite.mjs'], { cwd, encoding: 'utf8' });
+    const docs = readFileSync(join(root, 'examples/README.md'), 'utf8').replaceAll('\r\n', '\n');
+    assert.ok(docs.includes('```text\n' + output.trim() + '\n```'));
+  });
 });
