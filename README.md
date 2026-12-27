@@ -105,6 +105,13 @@ a mismatch. `intervalMs` defaults to 100. Each retry checks the entire
 snapshot. Set request timeouts in your callbacks. Stateprint won't cancel
 a pending request.
 
+If a write can be rolled back, set `confirmAfterMs` to make one extra read
+after the first match. For example, `timeoutMs: 2000, confirmAfterMs: 500`
+retries mismatches for up to two seconds, then checks again half a second
+after a match. A failed confirmation ends the check immediately. The report
+includes `firstMatchAttempt` and describes the final read. Changes between or
+after those reads can go undetected.
+
 `verify` returns a report with `name` and `attempts` (reads after the action).
 On a mismatch it throws a `StateprintError` with a `report` and a `code`.
 Use synthetic IDs and labels since they appear in failure messages.

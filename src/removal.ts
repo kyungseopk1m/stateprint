@@ -33,6 +33,8 @@ export interface RemovalReport<Id extends RecordId = RecordId> {
   readonly remaining: readonly Id[];
   /** Number of completed reads after the action. */
   readonly attempts: number;
+  /** Present when a confirmation read was made. */
+  readonly firstMatchAttempt?: number;
 }
 
 function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: string): Set<Id> {

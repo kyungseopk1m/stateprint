@@ -16,6 +16,9 @@ export class StateprintError extends Error {
     readonly missingBefore: readonly RecordId[] = [],
   ) {
     const lines = [report.name];
+    if (report.firstMatchAttempt !== undefined) {
+      lines.push(`Matched on read ${report.firstMatchAttempt}, then changed before confirmation.`);
+    }
     let code: StateprintError['code'];
     if ('removed' in report) {
       const { removed, remaining } = report;

@@ -1,9 +1,9 @@
 import { options, run, type Awaitable, type CheckOptions } from './check.js';
 import { StateprintError } from './error.js';
 
-type Value = string | number | boolean | null;
+export type FieldValue = string | number | boolean | null;
 type Field<Row> = {
-  [Key in keyof Row]-?: Row[Key] extends Value ? Key : never;
+  [Key in keyof Row]-?: Row[Key] extends FieldValue ? Key : never;
 }[keyof Row] &
   string;
 
@@ -19,17 +19,19 @@ export interface UpdateInput extends CheckOptions {
 export interface UpdateCheck<Row extends object> extends UpdateInput {
   /** Read one record from the source of truth. */
   read: () => Awaitable<Row>;
-  expect: {
-    saved: Saved<NoInfer<Row>>;
+  expect: NoInfer<{
+    saved: Saved<Row>;
     /** Compare these fields to their values just before the action. */
-    unchanged?: readonly Field<NoInfer<Row>>[];
-  };
+    unchanged?: readonly Field<Row>[];
+  }>;
 }
 
 /** Field names only. Snapshots may contain sensitive values. */
 export interface UpdateReport {
   readonly name: string;
   readonly attempts: number;
+  /** Present when a confirmation read was made. */
+  readonly firstMatchAttempt?: number;
   readonly matched: readonly string[];
   readonly mismatched: readonly string[];
   readonly alreadyMatched: readonly string[];
@@ -44,7 +46,7 @@ function record(value: unknown, source: string): asserts value is Record<string,
 
 function snapshot(row: unknown, fields: string[], source: string) {
   record(row, source);
-  const values = new Map<string, Value>();
+  const values = new Map<string, FieldValue>();
   for (const key of fields) {
     if (!Object.hasOwn(row, key)) {
       throw new TypeError(`${source} is missing field ${JSON.stringify(key)}.`);
@@ -89,7 +91,7 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   const alreadyMatched = keys.filter((key) => before.get(key) === wanted.get(key));
 
   const protectedFields = [...keep, ...alreadyMatched];
-  function compare(after: Map<string, Value>, attempts: number): UpdateReport {
+  function compare(after: Map<string, FieldValue>, attempts: number): UpdateReport {
     return {
       name: config.name,
       attempts,

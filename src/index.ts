@@ -1,12 +1,21 @@
 import { verifyRemoval, type RecordId, type RemovalCheck, type RemovalReport } from './removal.js';
-import { verifyUpdate, type UpdateCheck, type UpdateInput, type UpdateReport } from './update.js';
+import {
+  verifyUpdate,
+  type FieldValue,
+  type UpdateCheck,
+  type UpdateInput,
+  type UpdateReport,
+} from './update.js';
 
 export { StateprintError } from './error.js';
 export type { Presence, RecordId, RemovalCheck, RemovalReport } from './removal.js';
 export type { UpdateCheck, UpdateReport } from './update.js';
 
 function verify<Id extends RecordId>(check: RemovalCheck<Id>): Promise<RemovalReport<Id>>;
-function verify<Row extends object>(check: UpdateCheck<Row>): Promise<UpdateReport>;
+// An open contextual type lets inline read() methods infer their own return shape.
+function verify<Row extends object = Record<string, FieldValue>>(
+  check: UpdateCheck<Row>,
+): Promise<UpdateReport>;
 async function verify(check: RemovalCheck<RecordId> | UpdateInput) {
   const { expect } = check;
   if (!expect || typeof expect !== 'object') throw new TypeError('Provide an expectation.');

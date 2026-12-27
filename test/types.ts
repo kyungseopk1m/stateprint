@@ -85,3 +85,30 @@ stateprint.verify({
   action() {},
   expect: { saved: { nickname: 'Sam' } },
 });
+
+// The async method must determine the record type, including fields outside unchanged.
+stateprint.verify({
+  async read() {
+    const profile: { name: string; city: string } = { name: 'Lee', city: 'London' };
+    return profile;
+  },
+  async action() {},
+  expect: { saved: { name: 'Sam' }, unchanged: ['city'] },
+});
+
+// @ts-expect-error Inline methods retain their actual field types.
+stateprint.verify({
+  async read() {
+    return { enabled: false };
+  },
+  action() {},
+  expect: { saved: { enabled: 'false' } },
+});
+// @ts-expect-error Inline methods cannot invent a field.
+stateprint.verify({
+  async read() {
+    return { name: 'A' };
+  },
+  action() {},
+  expect: { saved: { title: 'B' } },
+});
