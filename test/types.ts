@@ -9,15 +9,15 @@ const check: Promise<RemovalReport<string>> = stateprint.verify({
   expect: { removed: ['alpha'] },
 });
 
+// @ts-expect-error The read callback determines the ID type.
 stateprint.verify({
   readAll: load,
   action: () => {},
-  // @ts-expect-error The read callback determines the ID type.
   expect: { removed: ['1'] },
 });
 
+// @ts-expect-error Project records to IDs before comparing them.
 stateprint.verify({
-  // @ts-expect-error Project records to IDs before comparing them.
   readAll: () => [{ id: 'alpha' }],
   action: async () => {},
   expect: { removed: ['alpha'] },
@@ -29,8 +29,8 @@ const explicit: Promise<RemovalReport<number>> = stateprint.verify({
   expect: { removed: [1, 2] },
 });
 
+// @ts-expect-error Missing rows do not imply absence.
 stateprint.verify({
-  // @ts-expect-error Missing rows do not imply absence.
   lookup: async () => [{ id: 'abc' }],
   action: async () => {},
   expect: { removed: ['abc'] },
@@ -41,4 +41,47 @@ stateprint.verify({
   lookup: (ids) => fetchPresence(ids),
   action: async () => {},
   expect: { removed: ['alpha', 'beta'] },
+});
+
+interface Profile {
+  title: string;
+  visits: number;
+  city: string | null;
+  settings: { theme: string };
+}
+declare const profile: () => Promise<Profile>;
+const update: Promise<import('stateprint').UpdateReport> = stateprint.verify({
+  read: profile,
+  action: () => {},
+  expect: { saved: { title: 'Hello', visits: 0, city: null }, unchanged: [] },
+});
+
+// @ts-expect-error Compare fields using the type returned by read.
+stateprint.verify({ read: profile, action: () => {}, expect: { saved: { visits: '0' } } });
+// @ts-expect-error Only known scalar fields can be compared.
+stateprint.verify({
+  read: profile,
+  action: () => {},
+  expect: { saved: { settings: { theme: 'dark' } } },
+});
+// @ts-expect-error The unchanged field must be in the same record.
+stateprint.verify({
+  read: profile,
+  action: () => {},
+  expect: { saved: { title: 'X' }, unchanged: ['missing'] },
+});
+
+declare const address: () => { address: { city: string } };
+// @ts-expect-error No scalar keys are available for comparison.
+stateprint.verify({ read: address, action() {}, expect: { saved: { unknown: 1 } } });
+// @ts-expect-error At least one expected value is required.
+stateprint.verify({ read: profile, action() {}, expect: { saved: {} } });
+
+declare const optional: () => { nickname?: string };
+// @ts-expect-error Project an optional value to an explicit scalar or null first.
+stateprint.verify({ read: optional, action() {}, expect: { saved: { nickname: 'Sam' } } });
+stateprint.verify({
+  read: () => ({ nickname: optional().nickname ?? null }),
+  action() {},
+  expect: { saved: { nickname: 'Sam' } },
 });

@@ -1,19 +1,66 @@
 # Stateprint
 
-Check which records a bulk delete actually removed in a Playwright test.
+Check what a save or delete actually changed in a Playwright test.
 
-A server can return HTTP 201 for a batch even when one document has a revision
-conflict. The app shows “Documents deleted” and your test passes. The next
-time you open the list, one document is still there.
+Two tabs open the same profile. In one tab you change the city. In the other
+you edit the display name and click **Save**. The app says “Saved” and the new
+name looks right. The city just reverted.
 
-Stateprint reads the selected IDs before and after the click. If any survive,
-the assertion tells you which ones.
+Stateprint reads the record before the click and again after the app finishes.
+You tell it which fields should change and which ones should stay put.
 
-## Example
+## Check a save
 
-Suppose your test has already selected `alpha` and `beta`. The test page has a
-Playwright `baseURL`. The lookup endpoint returns a row for each requested ID,
-including absent documents (for example, `{ "id": "alpha", "present": false }`).
+This example uses Playwright's `page` with a configured `baseURL`. The profile
+editor is open and the display name has already been edited.
+
+```ts
+import { stateprint } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Rename profile',
+  async read() {
+    const response = await page.request.get('/api/profile');
+    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+    const profile: { name: string; city: string } = await response.json();
+    return profile;
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('Saved', { exact: true }).waitFor();
+  },
+  expect: { saved: { name: 'Sam' }, unchanged: ['city'] },
+});
+```
+
+If the save overwrites the city, the test fails.
+
+```text
+StateprintError: Rename profile
+Expected to stay unchanged: ["city"]
+Matched: ["name"]
+```
+
+Use a fresh server read for the same record each time. The baseline for
+`unchanged` is the value on the server just before the action. The form may
+already be stale. Other writers can also change a field during the check,
+so isolate your test data.
+
+- Put at least one field in `saved`. Use strings, finite numbers, booleans,
+  or `null`. Project nested data to simple fields in `read`. For optional values,
+  use `nickname: row.nickname ?? null` if absence means null in your API.
+- A field cannot be both saved and unchanged. Missing fields invalidate the
+  check. Unlisted fields such as `updatedAt` are ignored.
+- The report lists field names in `matched`, `mismatched`, `alreadyMatched`
+  and `changed`. A saved field that already matched is protected too. If it
+  regresses, it appears in both `changed` and `mismatched`. Stateprint keeps
+  field values out of the report.
+
+## Check a bulk delete
+
+A batch can return HTTP 201 even when one item failed. Supply a lookup that
+returns one row per requested ID, including explicit absences such as
+`{ id: 'alpha', present: false }`.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -34,8 +81,6 @@ await stateprint.verify({
 });
 ```
 
-If the server kept `beta`, the test fails with this message.
-
 ```text
 StateprintError: Delete selected documents
 Expected 2 deletions, observed 1.
@@ -43,43 +88,41 @@ Still present: ["beta"]
 Removed: ["alpha"]
 ```
 
-## What gets checked
+IDs must be unique, nonblank strings or safe integers. `1` and `"1"` are distinct.
+Missing rows, unexpected IDs, duplicates and invalid `present` flags raise a
+`TypeError`. The report lists the selected IDs in `removed` and `remaining`.
 
-- Every selected ID must exist before the action. An explicit `present: false`
-  skips the action and raises `MISSING_BEFORE`.
-- The action runs once. Wait for the app's completion signal inside it.
-- One fresh read must show all selected IDs gone at the same time. If some
-  remain, the error code is `PARTIAL_REMOVAL`. If all remain, it's `NOT_REMOVED`.
+If you can fetch **every** ID, use `readAll: () => fetchAllIds()` in place of
+`lookup`. A record can disappear from page one without being deleted. Never
+treat an incomplete page or a failed request as an empty collection.
 
-On success, `verify` returns `{ name, removed, remaining, attempts }`.
-A `StateprintError` carries the same fields in `error.report`, along with
-`error.code` and `error.missingBefore`. Attempts count reads after the action.
-Errors from either callback pass through unchanged.
+## Timing and failures
 
-For eventually consistent reads, set `timeoutMs` to retry a mismatch. The
-default is one read after the action. `intervalMs` defaults to 100. Set request
-timeouts in the callbacks themselves. Stateprint won't cancel a pending request.
+The action runs once after the preconditions pass. Wait for your app's
+completion signal inside `action`. Stateprint checks the result with one
+fresh read. If writes take time to become visible, set `timeoutMs` to retry
+a mismatch. `intervalMs` defaults to 100. Each retry checks the entire
+snapshot. Set request timeouts in your callbacks. Stateprint won't cancel
+a pending request.
 
-Use a fresh query. A missing row, a duplicate, an unexpected ID, or an invalid
-`present` flag causes a `TypeError`. If your API returns a complete list of
-IDs, you can use `readAll: () => fetchAllIds()` instead of `lookup`. A partial
-page, a stale cache, or an error converted to an empty list can make a
-`readAll` check pass incorrectly. IDs must be
-unique nonblank strings or safe integers. The number `1` and the string `"1"`
-are distinct. Changes to unselected records are ignored.
+`verify` returns a report with `name` and `attempts` (reads after the action).
+On a mismatch it throws a `StateprintError` with a `report` and a `code`.
+Use synthetic IDs and labels since they appear in failure messages.
+Errors from your callbacks propagate unchanged.
 
-## Reproducing a partial delete in CouchDB
+In TypeScript, narrow the report with `'changed' in error.report` for an
+update or `'remaining' in error.report` for a deletion after checking
+`error instanceof StateprintError`.
 
-In a test database on CouchDB 3.5.4, select two documents in Fauxton 1.3.9.
-Update one through the API, then click **Delete all selected** in the original
-tab without refreshing it.
-
-In our runs the request returned HTTP 201. Fauxton showed “Successfully deleted
-your docs” alongside a failure notice. Stateprint listed the edited document
-under `remaining`. Reloading the page confirmed it was still there.
-
-When we updated both documents before the click, both survived. When we
-updated neither, both disappeared.
+| Code | What happened |
+| --- | --- |
+| `ALREADY_MATCHED` | All requested values were already set. Action skipped. |
+| `MISSING_BEFORE` | At least one target was already absent. Action skipped. See `error.missingBefore`. |
+| `NOT_SAVED` | None of the requested changes took effect. |
+| `PARTIAL_SAVE` | Some changes took effect and at least one expected value is missing. |
+| `UNEXPECTED_CHANGE` | A protected field changed. Check `report.mismatched` for other failures. |
+| `NOT_REMOVED` | All selected records remain. |
+| `PARTIAL_REMOVAL` | Some selected records remain. |
 
 ## Run locally
 
@@ -89,11 +132,10 @@ The package is private and hasn't been published to npm.
 ```sh
 npm ci
 npm test
-npx playwright install chromium
+npx playwright install chromium --only-shell
 npm run test:browser
 ```
 
-The [browser test](test/browser/bulk-delete.test.mjs) starts a local HTTP server
-and runs the same click with zero, one, and two conflicting revisions.
-To try it in another project, run `npm pack` here and install the resulting
-`.tgz` file there with `npm install -D /path/to/stateprint-0.1.0.tgz`.
+The [browser tests](test/browser) use Chromium and local HTTP servers.
+To try Stateprint in another project, run `npm pack` here and install the
+archive there with `npm install -D /path/to/stateprint-0.1.0.tgz`.

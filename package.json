@@ -2,7 +2,7 @@
   "name": "stateprint",
   "version": "0.1.0",
   "private": true,
-  "description": "Verify which records a user action actually deleted in a Playwright test.",
+  "description": "Catch missing saves, unintended field changes and partial deletes in Playwright tests.",
   "type": "commonjs",
   "exports": {
     ".": {
