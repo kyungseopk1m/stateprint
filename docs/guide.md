@@ -1,6 +1,9 @@
 # Stateprint guide
 
-See the [quick start](../README.md#check-a-save) for a complete Playwright test.
+Start with the [Node example](../README.md#try-it-in-node) or run the
+[two-tab Playwright tests](../examples/README.md#two-tabs-one-lost-edit).
+The Playwright snippets below assume an existing test with a `page` fixture
+and a configured `baseURL`. Adapt the routes and controls to your app.
 TypeScript projects need TypeScript 5.4 or later.
 
 ## Check a save

@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { stateprint } from 'stateprint';
+import { stateprint, StateprintError } from 'stateprint';
 import { startProfile } from './profile.mjs';
 
 const profileTest = test.extend({
@@ -52,14 +52,20 @@ profileTest('a full Playwright comparison also catches the lost edit', async ({ 
 
 profileTest('Stateprint names the overwritten field', async ({ editor }) => {
   const { read, action } = await editor('/?full');
-  await expect(stateprint.verify({
+  const error = await stateprint.verify({
     read,
     action,
     expect: { saved: { name: 'Sam' }, unchanged: '*' },
-  })).rejects.toMatchObject({
+  }).catch((cause) => cause);
+  expect(error).toBeInstanceOf(StateprintError);
+  expect(error).toMatchObject({
     code: 'UNEXPECTED_CHANGE',
     report: { matched: ['name'], changed: ['city'] },
   });
+  expect(error.message).toBe(
+    'Save changes\nExpected to stay unchanged: ["city"]\nMatched: ["name"]',
+  );
+  console.log(`Expected failure (${error.code})\n${error}`);
 });
 
 profileTest('saving only edited fields preserves the other tab’s change', async ({ editor }) => {

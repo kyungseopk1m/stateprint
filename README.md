@@ -14,14 +14,42 @@ npm install -D stateprint
 
 Requires Node.js 22 or later. Includes TypeScript types and has no runtime dependencies.
 
-[Run the two-tab Playwright example](https://github.com/kyungseopk1m/stateprint/tree/main/examples#two-tabs-one-lost-edit)
-or [try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground).
+## Try it in Node
+
+An import adds both products you asked for and drops one you already had.
+Save this as `try.mjs` and run `node try.mjs`. It should fail.
+
+```js
+import { stateprint } from 'stateprint';
+
+let ids = [1];
+
+await stateprint.verify({
+  name: 'Import products',
+  readAll: () => ids,
+  action() { ids = [2, 3]; },
+  expect: { created: [2, 3], retained: '*' },
+});
+```
+
+```text
+StateprintError: Import products
+Expected to stay present: [1]
+Created: [2,3]
+```
+
+Remove `retained: '*'` and the same import passes. To fix the import, keep
+the check and change the assignment to `ids = [1, 2, 3]`. See how this
+[happens in SQLite](https://github.com/kyungseopk1m/stateprint/tree/main/examples#catch-a-lost-row-in-sqlite).
 
 ## Check a save
 
 A stale form can save the right name and overwrite a teammate's change to
-the city. This test checks both fields. The profile editor is open, the
-name field contains Sam, and Playwright has a `baseURL` configured.
+the city. [Run the two-tab example](https://github.com/kyungseopk1m/stateprint/tree/main/examples#two-tabs-one-lost-edit)
+or adapt the snippet below.
+
+Import Stateprint at the top of your spec. Call `verify` inside a Playwright
+test after filling the name field with Sam. The request uses your `baseURL`.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -53,9 +81,12 @@ Matched: ["name"]
 
 `unchanged: '*'` checks every other field returned by `read()`. Here that's
 just `city`. Leave out fields like `updatedAt` that change on every save.
+If the name was already Sam, Stateprint skips the click and reports
+`ALREADY_MATCHED` so the test can't pass without exercising the save.
 
 ## Learn more
 
+- [Try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground)
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
 - [Catch an unexpected tag created by a removal](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#protect-a-tag-list) (unreleased)

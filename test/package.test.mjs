@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   mkdtempSync,
@@ -106,11 +106,30 @@ const page = {
 };
 `;
 
+function checkQuickStart(cwd, readme) {
+  const [, code, message] = readme.match(/^```js\n([\s\S]*?)^```\n\n```text\n([\s\S]*?)\n```$/m);
+  const run = (source) => {
+    writeFileSync(join(cwd, 'try.mjs'), source);
+    return spawnSync(process.execPath, ['try.mjs'], { cwd, encoding: 'utf8' });
+  };
+  const failed = run(code);
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.ok(failed.stderr.replaceAll('\r\n', '\n').includes(message), failed.stderr);
+  for (const passing of [
+    code.replace(", retained: '*'", ''),
+    code.replace('ids = [2, 3]', 'ids = [1, 2, 3]'),
+  ]) {
+    const result = run(passing);
+    assert.equal(result.status, 0, result.stderr);
+  }
+}
+
 async function checkExamples(cwd) {
   const readme = readFileSync(join(cwd, 'node_modules/stateprint/README.md'), 'utf8').replaceAll(
     '\r\n',
     '\n',
   );
+  checkQuickStart(cwd, readme);
   const guide = readFileSync(join(root, 'docs/guide.md'), 'utf8').replaceAll('\r\n', '\n');
   const examples = [readme, guide].join('\n');
   const blocks = [...examples.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>

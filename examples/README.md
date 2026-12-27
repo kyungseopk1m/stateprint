@@ -25,6 +25,16 @@ pass. The first three reproduce the overwrite and the last one checks the fix.
 3. Stateprint reports `UNEXPECTED_CHANGE` and names `city`. The report omits the field values.
 4. Sending only the edited name leaves Paris intact.
 
+The third test catches the expected error and prints it. The run should
+end with `4 passed`.
+
+```text
+Expected failure (UNEXPECTED_CHANGE)
+StateprintError: Save changes
+Expected to stay unchanged: ["city"]
+Matched: ["name"]
+```
+
 Playwright can also retry just the read with [`expect.poll`](https://playwright.dev/docs/test-assertions#expectpoll).
 For a single value, that's often enough. Stateprint combines the before
 and after checks with read retries, distinguishes partial writes from
