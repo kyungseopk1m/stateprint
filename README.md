@@ -9,6 +9,9 @@ name looks right. The city just reverted.
 Stateprint reads the record before the click and again after the app finishes.
 You tell it which fields should change and which ones should stay put.
 
+[Run the CouchDB example](#reproduce-a-partial-delete-in-couchdb) or
+[try the package locally](#run-locally). Stateprint has no runtime dependencies.
+
 ## Check a save
 
 This example uses Playwright's `page` with a configured `baseURL`. The profile
@@ -96,6 +99,32 @@ If you can fetch **every** ID, use `readAll: () => fetchAllIds()` in place of
 `lookup`. A record can disappear from page one without being deleted. Never
 treat an incomplete page or a failed request as an empty collection.
 
+## Reproduce a partial delete in CouchDB
+
+The [example](examples/couchdb.mjs) starts a disposable CouchDB 3.5.4 container
+and opens Fauxton 1.3.9 in Chromium. It deletes two documents, then repeats
+the test in a fresh database with one edit between selection and deletion.
+You'll need a local Docker daemon and Node.js 22 or later.
+
+```sh
+npm ci
+npx playwright install chromium --only-shell
+npm run demo:couchdb
+```
+
+Both requests return HTTP 201. In the second run Fauxton displays both a
+success message and a failure notice.
+
+```text
+fresh · HTTP 201 · Successfully deleted your docs
+Stateprint · PASS · Still present: []
+stale · HTTP 201 · Successfully deleted your docs / Failed to delete: alpha
+Stateprint · PARTIAL_REMOVAL · Still present: ["alpha"]
+```
+
+The example checks the result against a full database read and removes the
+container on exit. It never connects to an existing CouchDB instance.
+
 ## Timing and failures
 
 The action runs once after the preconditions pass. Wait for your app's
@@ -143,6 +172,9 @@ npx playwright install chromium --only-shell
 npm run test:browser
 ```
 
-The [browser tests](test/browser) use Chromium and local HTTP servers.
+`npm test` includes type checks and installs the packed archive in a temporary
+project to exercise both CommonJS and ESM. The [browser tests](test/browser)
+run against local HTTP servers and do not need Docker.
+
 To try Stateprint in another project, run `npm pack` here and install the
 archive there with `npm install -D /path/to/stateprint-0.1.0.tgz`.

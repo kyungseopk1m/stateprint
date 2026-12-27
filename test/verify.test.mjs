@@ -236,6 +236,7 @@ test('a missing lookup result cannot stand in for a deleted record', async () =>
     [],
     [ok[0]],
     [ok[1], ok[1]],
+    [...ok, { id: 'a', present: false }],
     [null, ok[1]],
     [ok[0], { id: 'b', present: 0 }],
     [...ok, { id: 'c', present: true }],

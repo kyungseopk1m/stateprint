@@ -17,6 +17,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && tsc -p test/tsconfig.json && node --test test/*.test.mjs",
     "test:browser": "npm run build && node --test test/browser/*.test.mjs",
+    "demo:couchdb": "npm run build && node examples/couchdb.mjs",
     "prepack": "npm run build"
   },
   "license": "UNLICENSED",
