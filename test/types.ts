@@ -1,4 +1,11 @@
-import { stateprint, type RemovalReport } from 'stateprint';
+import {
+  stateprint,
+  type CreationCheck,
+  type CreationReport,
+  type RecordId,
+  type RemovalCheck,
+  type RemovalReport,
+} from 'stateprint';
 
 declare const ids: readonly string[];
 declare const load: () => Promise<number[]>;
@@ -10,18 +17,11 @@ const check: Promise<RemovalReport<string>> = stateprint.verify({
 });
 
 // @ts-expect-error The read callback determines the ID type.
-stateprint.verify({
-  readAll: load,
-  action: () => {},
-  expect: { removed: ['1'] },
-});
+stateprint.verify({ readAll: load, action() {}, expect: { removed: ['1'] } });
 
+const records = () => [{ id: 'alpha' }];
 // @ts-expect-error Project records to IDs before comparing them.
-stateprint.verify({
-  readAll: () => [{ id: 'alpha' }],
-  action: async () => {},
-  expect: { removed: ['alpha'] },
-});
+stateprint.verify({ readAll: records, action() {}, expect: { removed: ['alpha'] } });
 
 const explicit: Promise<RemovalReport<number>> = stateprint.verify({
   lookup: async (ids) => ids.map((id) => ({ id, present: id > 0 })),
@@ -29,12 +29,9 @@ const explicit: Promise<RemovalReport<number>> = stateprint.verify({
   expect: { removed: [1, 2] },
 });
 
-// @ts-expect-error Missing rows do not imply absence.
-stateprint.verify({
-  lookup: async () => [{ id: 'abc' }],
-  action: async () => {},
-  expect: { removed: ['abc'] },
-});
+const missingFlag = async () => [{ id: 'abc' }];
+// @ts-expect-error An ID on its own does not establish presence.
+stateprint.verify({ lookup: missingFlag, action() {}, expect: { removed: ['abc'] } });
 
 declare function fetchPresence(ids: readonly string[]): Promise<{ id: string; present: boolean }[]>;
 stateprint.verify({
@@ -42,6 +39,73 @@ stateprint.verify({
   action: async () => {},
   expect: { removed: ['alpha', 'beta'] },
 });
+
+const creation: CreationCheck<number> = {
+  readAll: load,
+  action() {},
+  expect: { created: [1, 2] },
+};
+const created: Promise<CreationReport<number>> = stateprint.verify(creation);
+created.then((report) => {
+  const ids: readonly number[] = [...report.created, ...report.missing, ...report.alreadyPresent];
+  const first: number | undefined = report.firstMatchAttempt;
+});
+
+const stringCreation: Promise<CreationReport<string>> = stateprint.verify({
+  lookup: (ids) => fetchPresence(ids),
+  action() {},
+  expect: { created: ['alpha', 'beta'] },
+});
+
+const guarded = stateprint.verify({
+  lookup(ids) {
+    // The batch contains both deletion targets and explicitly protected records.
+    ids.includes('gamma');
+    return fetchPresence(ids);
+  },
+  action() {},
+  expect: { removed: ['alpha', 'beta'], retained: ['gamma'] },
+});
+guarded.then((report) => {
+  const lost: readonly string[] | undefined = report.unexpectedlyRemoved;
+});
+stateprint.verify({ readAll: load, action() {}, expect: { removed: [1], retained: '*' } });
+
+// @ts-expect-error A numeric collection cannot verify string IDs.
+stateprint.verify({ readAll: load, action() {}, expect: { created: ['1'] } });
+// @ts-expect-error Protected IDs must use the same type as the collection.
+stateprint.verify({ readAll: load, action() {}, expect: { removed: [1], retained: ['2'] } });
+const protectAll = { removed: ['alpha'], retained: '*' } as const;
+// @ts-expect-error A lookup cannot protect records outside its selection.
+stateprint.verify({ lookup: fetchPresence, action() {}, expect: protectAll });
+
+const bothReaders = { lookup: fetchPresence, readAll: () => ids };
+// @ts-expect-error Only one reader can supply the baseline.
+stateprint.verify({ ...bothReaders, action() {}, expect: { created: ['a'] } });
+
+const mixed = { created: [1], removed: [2] };
+// @ts-expect-error One check cannot expect both a creation and a deletion.
+stateprint.verify({ readAll: load, action() {}, expect: mixed });
+
+declare const colors: () => readonly ('red' | 'blue')[];
+// @ts-expect-error The list cannot contain green.
+stateprint.verify({ readAll: colors, action() {}, expect: { created: ['green'] } });
+// @ts-expect-error A protection key cannot widen the list's ID type.
+stateprint.verify({ readAll: colors, action() {}, expect: { removed: ['red'], retained: ['green'] } });
+// @ts-expect-error An impossible ID cannot be deleted.
+stateprint.verify({ readAll: colors, action() {}, expect: { removed: ['green'] } });
+
+declare const removalInput: RemovalCheck<string>;
+declare const creationInput: CreationCheck<number>;
+const removalResult: Promise<RemovalReport<string>> = stateprint.verify(removalInput);
+const creationResult: Promise<CreationReport<number>> = stateprint.verify(creationInput);
+
+function remove<Id extends RecordId>(input: RemovalCheck<Id>): Promise<RemovalReport<Id>> {
+  return stateprint.verify(input);
+}
+function create<Id extends RecordId>(input: CreationCheck<Id>): Promise<CreationReport<Id>> {
+  return stateprint.verify(input);
+}
 
 interface Profile {
   title: string;
@@ -58,16 +122,16 @@ const update: Promise<import('stateprint').UpdateReport> = stateprint.verify({
 
 // @ts-expect-error Compare fields using the type returned by read.
 stateprint.verify({ read: profile, action: () => {}, expect: { saved: { visits: '0' } } });
-// @ts-expect-error Only known scalar fields can be compared.
 stateprint.verify({
   read: profile,
   action: () => {},
+  // @ts-expect-error Only known scalar fields can be compared.
   expect: { saved: { settings: { theme: 'dark' } } },
 });
-// @ts-expect-error The unchanged field must be in the same record.
 stateprint.verify({
   read: profile,
   action: () => {},
+  // @ts-expect-error The unchanged field must be in the same record.
   expect: { saved: { title: 'X' }, unchanged: ['missing'] },
 });
 
@@ -96,20 +160,20 @@ stateprint.verify({
   expect: { saved: { name: 'Sam' }, unchanged: ['city'] },
 });
 
-// @ts-expect-error Inline methods retain their actual field types.
 stateprint.verify({
   async read() {
     return { enabled: false };
   },
   action() {},
+  // @ts-expect-error Inline methods retain their actual field types.
   expect: { saved: { enabled: 'false' } },
 });
-// @ts-expect-error Inline methods cannot invent a field.
 stateprint.verify({
   async read() {
     return { name: 'A' };
   },
   action() {},
+  // @ts-expect-error Inline methods cannot invent a field.
   expect: { saved: { title: 'B' } },
 });
 
@@ -128,18 +192,18 @@ stateprint.verify({
   expect: { saved: { name: 'Sam' }, unchanged: '*' },
 });
 
-// @ts-expect-error Wildcard checks require a flat record, including fields outside saved.
 stateprint.verify({
   read: profile,
   action() {},
+  // @ts-expect-error Wildcard checks require a flat record, including fields outside saved.
   expect: { saved: { title: 'New' }, unchanged: '*' },
 });
-// @ts-expect-error Inline read methods still control value types in wildcard checks.
 stateprint.verify({
   async read() {
     return { name: 'Lee', active: false };
   },
   action() {},
+  // @ts-expect-error Inline read methods still control value types in wildcard checks.
   expect: { saved: { active: 'false' }, unchanged: '*' },
 });
 

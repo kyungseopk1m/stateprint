@@ -71,6 +71,10 @@ const page = {
         button = 'Delete both documents';
         notice = 'Documents deleted';
         body = [{ id: 'alpha', present: !clicked }, { id: 'beta', present: !clicked || fail }];
+      } else if (path === '/document-ids') {
+        button = 'Import documents';
+        notice = 'Import complete';
+        body = !clicked ? [] : fail ? ['alpha'] : ['alpha', 'beta'];
       } else throw new Error('Unexpected request: ' + path);
       return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
     },
@@ -94,7 +98,7 @@ async function checkReadme(cwd) {
   const blocks = [...readme.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
     /^import .* from ['"]stateprint['"]/.test(code),
   );
-  const codes = new Set(['UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL']);
+  const codes = new Set(['UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION']);
   assert.equal(blocks.length, codes.size);
   const files = blocks.map(([, code], i) => {
     const file = join(cwd, `example-${i}.mts`);
@@ -112,7 +116,9 @@ async function checkReadme(cwd) {
     await import(url);
     await assert.rejects(import(url + '?fail'), (error) => {
       assert.ok(codes.delete(error.code), `Unexpected error: ${error}`);
-      assert.equal(error.code, 'changed' in error.report ? 'UNEXPECTED_CHANGE' : 'PARTIAL_REMOVAL');
+      if ('changed' in error.report) assert.equal(error.code, 'UNEXPECTED_CHANGE');
+      else if ('created' in error.report) assert.equal(error.code, 'PARTIAL_CREATION');
+      else assert.equal(error.code, 'PARTIAL_REMOVAL');
       assert.ok(
         readme.includes('```text\n' + error + '\n```'),
         `README output differs from ${error}`,
@@ -141,6 +147,14 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
   writeFileSync(join(cwd, 'package.json'), '{"private":true}');
   const install = ['install', '--offline', '--ignore-scripts', '--no-fund', '--no-audit'];
   npm(cwd, ...install, './' + pack.filename);
+
+  const installed = join(cwd, 'node_modules/stateprint');
+  const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
+  assert.equal(manifest.license, 'MIT');
+  assert.deepEqual(Object.keys(manifest.dependencies ?? {}), []);
+  for (const file of ['LICENSE', 'README.md']) {
+    assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(root, file)));
+  }
 
   // Recheck type inference against the installed declarations outside the source tree.
   copyFileSync(join(root, 'test/types.ts'), join(cwd, 'types.ts'));

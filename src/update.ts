@@ -17,10 +17,15 @@ export interface UpdateInput extends CheckOptions {
 }
 
 export interface UpdateCheck<Row extends object> extends UpdateInput {
+  lookup?: never;
+  readAll?: never;
   /** Read one record from the source of truth. */
   read: () => Awaitable<Row>;
   expect: NoInfer<{
     saved: Saved<Row>;
+    created?: never;
+    removed?: never;
+    retained?: never;
     /** Protect named fields, or use '*' to check all other fields of a flat record. */
     unchanged?: readonly Field<Row>[] | (Required<Row>[keyof Row] extends FieldValue ? '*' : never);
   }>;

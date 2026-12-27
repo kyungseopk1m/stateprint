@@ -9,6 +9,59 @@ import { stateprint, StateprintError } from 'stateprint';
 const image = 'couchdb@sha256:5f8a06dd9abc87a90bebd86aee882d402314d68ebc3149b916f82677d63ade8e';
 const ids = ['alpha', 'beta'];
 
+// A validation rule lets one document fail without aborting the whole batch.
+async function createDocuments(client) {
+  const db = '/imports';
+  assert.equal((await client.put(db)).status(), 201);
+  const rule = await client.put(db + '/_design/imports', {
+    data: {
+      validate_doc_update:
+        'function(doc) { if (!doc.title) throw { forbidden: "A title is required" }; }',
+    },
+  });
+  assert.equal(rule.status(), 201);
+
+  async function readAll() {
+    const response = await client.get(db + '/_all_docs');
+    assert.equal(response.status(), 200);
+    const { rows, total_rows } = await response.json();
+    assert.equal(rows.length, total_rows);
+    return rows.map(({ id }) => id);
+  }
+
+  for (const complete of [true, false]) {
+    const keys = complete ? ['one', 'two'] : ['three', 'four'];
+    const docs = [{ _id: keys[0], title: 'First' }, { _id: keys[1] }];
+    if (complete) docs[1].title = 'Second';
+    const result = stateprint.verify({
+      readAll,
+      async action() {
+        const response = await client.post(db + '/_bulk_docs', { data: { docs } });
+        assert.equal(response.status(), 201);
+        const rows = await response.json();
+        assert.equal(rows[0].ok, true);
+        if (complete) assert.equal(rows[1].ok, true);
+        else assert.equal(rows[1].error, 'forbidden');
+      },
+      expect: { created: keys },
+    });
+
+    if (complete) {
+      assert.deepEqual((await result).created, keys);
+      console.log('Import · HTTP 201 · PASS');
+    } else {
+      await assert.rejects(result, (error) => {
+        if (!(error instanceof StateprintError)) throw error;
+        assert.equal(error.code, 'PARTIAL_CREATION');
+        assert.deepEqual(error.report.created, ['three']);
+        assert.deepEqual(error.report.missing, ['four']);
+        console.log('Import · HTTP 201 · PARTIAL_CREATION · Still missing: ["four"]');
+        return true;
+      });
+    }
+  }
+}
+
 async function run(context, conflict) {
   const db = conflict ? 'stale' : 'fresh';
   const client = context.request;
@@ -140,6 +193,7 @@ try {
   assert.equal(login.status(), 200);
   await run(context, false);
   await run(context, true);
+  await createDocuments(context.request);
 } finally {
   try {
     await browser?.close();

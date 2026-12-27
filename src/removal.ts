@@ -1,85 +1,32 @@
 import { StateprintError } from './error.js';
-import { options, run, type Awaitable, type CheckOptions } from './check.js';
+import { options, run, type CheckOptions } from './check.js';
+import { presenceReader, uniqueIds, type List, type Lookup, type RecordId } from './presence.js';
 
-export type RecordId = string | number;
-
-export interface Presence<Id extends RecordId> {
-  id: Id;
-  present: boolean;
+interface Deletion<Id extends RecordId, Guard> {
+  removed: readonly Id[];
+  /** Protect additional IDs, or all other initial IDs with readAll(). */
+  retained?: Guard;
+  created?: never;
+  saved?: never;
+  unchanged?: never;
 }
-
-// A server can return string IDs even when the selection is a tuple of string literals.
-type LookupId<Id extends RecordId> = Id extends string ? string : number;
 
 export type RemovalCheck<Id extends RecordId> = CheckOptions &
   (
-    | {
-        /** Return one explicit presence result for each requested ID. */
-        lookup: (ids: readonly Id[]) => Awaitable<readonly Presence<LookupId<Id>>[]>;
-        readAll?: never;
-        expect: { removed: readonly Id[] };
-      }
-    | {
-        /** Use only for complete, unfiltered snapshots. */
-        readAll: () => Awaitable<readonly Id[]>;
-        lookup?: never;
-        expect: { removed: readonly NoInfer<Id>[] };
-      }
+    | (Lookup<Id> & { expect: Deletion<Id, readonly Id[]> })
+    | (List<Id> & { expect: Deletion<NoInfer<Id>, readonly NoInfer<Id>[] | '*'> })
   );
 
 export interface RemovalReport<Id extends RecordId = RecordId> {
   readonly name: string;
   readonly removed: readonly Id[];
   readonly remaining: readonly Id[];
+  /** Present only when retained was specified. */
+  readonly unexpectedlyRemoved?: readonly Id[];
   /** Number of completed reads after the action. */
   readonly attempts: number;
   /** Present when a confirmation read was made. */
   readonly firstMatchAttempt?: number;
-}
-
-function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: string): Set<Id> {
-  if (!Array.isArray(ids)) throw new TypeError(`${source} must be an array of IDs.`);
-  const result = new Set<Id>();
-  for (const id of ids) {
-    if (typeof id === 'string' ? id.trim() === '' : !Number.isSafeInteger(id)) {
-      throw new TypeError(`${source} must contain only non-blank strings or safe integers.`);
-    }
-    if (result.has(id)) throw new TypeError(`${source} contains a duplicate ID.`);
-    result.add(id);
-  }
-  return result;
-}
-
-function removalReader<Id extends RecordId>(check: RemovalCheck<Id>, targets: readonly Id[]) {
-  const { lookup, readAll } = check;
-  if (lookup === undefined && typeof readAll === 'function') {
-    return async (phase: string) => uniqueIds(await readAll(), 'readAll() ' + phase);
-  }
-  if (typeof lookup !== 'function' || readAll !== undefined) {
-    throw new TypeError('Provide lookup(ids) or readAll() for a deletion.');
-  }
-
-  const requested = new Set(targets);
-  return async (phase: string) => {
-    const rows = await lookup(targets);
-    const seen = new Set<Id>();
-    const present = new Set<Id>();
-    if (!Array.isArray(rows)) throw new TypeError('lookup() must return an array.');
-    for (const row of rows) {
-      const { id, present: exists } = row ?? {};
-      if (!requested.has(id) || seen.has(id) || typeof exists !== 'boolean') {
-        throw new TypeError(`lookup() ${phase} must return one { id, present } per requested ID.`);
-      }
-      seen.add(id);
-      if (exists) present.add(id);
-    }
-    if (seen.size !== requested.size) {
-      throw new TypeError(
-        `Incomplete lookup() ${phase}. Expected ${requested.size} IDs, got ${seen.size}.`,
-      );
-    }
-    return present;
-  };
 }
 
 export async function verifyRemoval<Id extends RecordId>(
@@ -87,18 +34,43 @@ export async function verifyRemoval<Id extends RecordId>(
 ): Promise<RemovalReport<Id>> {
   const config = options(check, 'Delete records');
   const { name } = config;
-  const targets = Object.freeze([...uniqueIds<Id>(check.expect?.removed, 'expect.removed')]);
-  if (!targets.length) throw new TypeError('Select at least one ID to remove.');
-  const read = removalReader(check, targets);
+  const { removed, retained } = check.expect;
+  const selected = uniqueIds<Id>(removed, 'expect.removed');
+  if (!selected.size) throw new TypeError('Select at least one ID to remove.');
+  const targets = [...selected];
+  const keep: Id[] = [];
+  if (retained === undefined && Object.hasOwn(check.expect, 'retained')) {
+    throw new TypeError("Provide IDs or '*' for expect.retained, or omit it.");
+  }
+  if (retained === '*') {
+    if (typeof check.readAll !== 'function') {
+      throw new TypeError("retained: '*' requires readAll().");
+    }
+  } else if (retained !== undefined) {
+    const ids = uniqueIds<Id>(retained, 'expect.retained');
+    if (!ids.size) throw new TypeError('Select at least one ID to retain.');
+    for (const id of ids) {
+      if (selected.has(id)) throw new TypeError('An ID cannot be both removed and retained.');
+      keep.push(id);
+    }
+  }
+
+  const requested = Object.freeze([...targets, ...keep]);
+  const read = presenceReader<Id>(check, requested);
   const before = await read('before the action');
-  const missing = targets.filter((id) => !before.has(id));
+  const missing = requested.filter((id) => !before.has(id));
   if (missing.length) {
     throw new StateprintError(
       { name, attempts: 0, removed: [], remaining: targets.filter((id) => before.has(id)) },
       missing,
     );
   }
+  if (retained === '*') {
+    for (const id of before) if (!selected.has(id)) keep.push(id);
+  }
 
+  const matches = (report: RemovalReport<Id>) =>
+    !report.remaining.length && !report.unexpectedlyRemoved?.length;
   const report = await run(
     config,
     async (attempts) => {
@@ -108,10 +80,11 @@ export async function verifyRemoval<Id extends RecordId>(
         attempts,
         removed: targets.filter((id) => !after.has(id)),
         remaining: targets.filter((id) => after.has(id)),
+        ...(retained !== undefined && { unexpectedlyRemoved: keep.filter((id) => !after.has(id)) }),
       };
     },
-    (snapshot) => snapshot.remaining.length === 0,
+    matches,
   );
-  if (report.remaining.length) throw new StateprintError(report);
+  if (!matches(report)) throw new StateprintError(report);
   return report;
 }

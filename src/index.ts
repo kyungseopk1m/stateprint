@@ -1,4 +1,6 @@
-import { verifyRemoval, type RecordId, type RemovalCheck, type RemovalReport } from './removal.js';
+import { verifyCreation, type CreationCheck, type CreationReport } from './creation.js';
+import { verifyRemoval, type RemovalCheck, type RemovalReport } from './removal.js';
+import type { List, Lookup, RecordId } from './presence.js';
 import {
   verifyUpdate,
   type FieldValue,
@@ -8,31 +10,60 @@ import {
 } from './update.js';
 
 export { StateprintError } from './error.js';
-export type { Presence, RecordId, RemovalCheck, RemovalReport } from './removal.js';
+export type { Presence, RecordId } from './presence.js';
+export type { CreationCheck, CreationReport } from './creation.js';
+export type { RemovalCheck, RemovalReport } from './removal.js';
 export type { UpdateCheck, UpdateReport } from './update.js';
 
-function verify<Id extends RecordId>(check: RemovalCheck<Id>): Promise<RemovalReport<Id>>;
+type CollectionCheck = RemovalCheck<RecordId> | CreationCheck<RecordId>;
+
+function isCreation(check: CollectionCheck): check is CreationCheck<RecordId> {
+  return Object.hasOwn(check.expect, 'created');
+}
+
+function checkKeys(expect: object, allowed: string[]) {
+  if (Object.getOwnPropertyNames(expect).some((key) => !allowed.includes(key))) {
+    throw new TypeError(`Expected only these keys in expect: ${allowed.join(', ')}.`);
+  }
+}
+
+// Inline lookups infer IDs from the selection. For a complete list, only the
+// reader determines the ID type, so an impossible ID cannot widen that list.
+type Reader<Id extends RecordId> = List<Id> | Lookup<Id>;
+
+function verify<Id extends RecordId>(
+  check: RemovalCheck<Id> & Lookup<Id>,
+): Promise<RemovalReport<Id>>;
+function verify<Id extends RecordId>(
+  check: RemovalCheck<NoInfer<Id>> & Reader<Id>,
+): Promise<RemovalReport<Id>>;
+function verify<Id extends RecordId>(
+  check: CreationCheck<Id> & Lookup<Id>,
+): Promise<CreationReport<Id>>;
+function verify<Id extends RecordId>(
+  check: CreationCheck<NoInfer<Id>> & Reader<Id>,
+): Promise<CreationReport<Id>>;
 // An open contextual type lets inline read() methods infer their own return shape.
 function verify<Row extends object = Record<string, FieldValue>>(
   check: UpdateCheck<Row>,
 ): Promise<UpdateReport>;
-async function verify(check: RemovalCheck<RecordId> | UpdateInput) {
+async function verify(check: CollectionCheck | UpdateInput) {
   const { expect } = check;
   if (!expect || typeof expect !== 'object') throw new TypeError('Provide an expectation.');
-  const allowed = 'read' in check ? ['saved', 'unchanged'] : ['removed'];
-  if (Object.keys(expect).some((key) => !allowed.includes(key))) {
-    throw new TypeError(`Expected only these keys in expect: ${allowed.join(', ')}.`);
-  }
   if ('read' in check) {
+    checkKeys(expect, ['saved', 'unchanged']);
     if ('lookup' in check || 'readAll' in check || !Object.hasOwn(expect, 'saved')) {
-      throw new TypeError(
-        'For updates, provide read() and expect.saved. For deletions, use lookup(ids) or readAll().',
-      );
+      throw new TypeError('For updates, provide only read() and expect.saved.');
     }
     return verifyUpdate(check);
   }
+  if (isCreation(check)) {
+    checkKeys(expect, ['created']);
+    return verifyCreation(check);
+  }
+  checkKeys(expect, ['removed', 'retained']);
   if (!Object.hasOwn(expect, 'removed')) {
-    throw new TypeError('Provide expect.removed for a deletion.');
+    throw new TypeError('Provide expect.created or expect.removed for a collection.');
   }
   return verifyRemoval(check);
 }

@@ -1,8 +1,14 @@
-import type { RecordId, RemovalReport } from './removal.js';
+import type { CreationReport } from './creation.js';
+import type { RecordId } from './presence.js';
+import type { RemovalReport } from './removal.js';
 import type { UpdateReport } from './update.js';
 
 export class StateprintError extends Error {
   readonly code:
+    | 'ALREADY_PRESENT'
+    | 'NOT_CREATED'
+    | 'PARTIAL_CREATION'
+    | 'UNEXPECTED_REMOVAL'
     | 'MISSING_BEFORE'
     | 'NOT_REMOVED'
     | 'PARTIAL_REMOVAL'
@@ -12,7 +18,7 @@ export class StateprintError extends Error {
     | 'UNEXPECTED_CHANGE';
 
   constructor(
-    readonly report: RemovalReport | UpdateReport,
+    readonly report: CreationReport | RemovalReport | UpdateReport,
     readonly missingBefore: readonly RecordId[] = [],
   ) {
     const lines = [report.name];
@@ -20,18 +26,34 @@ export class StateprintError extends Error {
       lines.push(`Matched on read ${report.firstMatchAttempt}, then changed before confirmation.`);
     }
     let code: StateprintError['code'];
-    if ('removed' in report) {
-      const { removed, remaining } = report;
+    if ('created' in report) {
+      const { created, missing, alreadyPresent } = report;
+      if (alreadyPresent.length) {
+        code = 'ALREADY_PRESENT';
+        lines.push(`Action skipped. Already present: ${JSON.stringify(alreadyPresent)}`);
+      } else {
+        code = created.length ? 'PARTIAL_CREATION' : 'NOT_CREATED';
+        lines.push(
+          `Expected ${created.length + missing.length} creations, observed ${created.length}.`,
+          `Still missing: ${JSON.stringify(missing)}`,
+          `Created: ${JSON.stringify(created)}`,
+        );
+      }
+    } else if ('removed' in report) {
+      const { removed, remaining, unexpectedlyRemoved } = report;
       if (missingBefore.length) {
         code = 'MISSING_BEFORE';
         lines.push(`Action skipped. Already absent: ${JSON.stringify(missingBefore)}`);
       } else {
-        code = removed.length === 0 ? 'NOT_REMOVED' : 'PARTIAL_REMOVAL';
-        lines.push(
-          `Expected ${removed.length + remaining.length} deletions, observed ${removed.length}.`,
-          `Still present: ${JSON.stringify(remaining)}`,
-          `Removed: ${JSON.stringify(removed)}`,
-        );
+        if (unexpectedlyRemoved?.length) {
+          code = 'UNEXPECTED_REMOVAL';
+          lines.push(`Expected to stay present: ${JSON.stringify(unexpectedlyRemoved)}`);
+        } else {
+          code = removed.length === 0 ? 'NOT_REMOVED' : 'PARTIAL_REMOVAL';
+          lines.push(`Expected ${removed.length + remaining.length} deletions, observed ${removed.length}.`);
+        }
+        if (remaining.length) lines.push(`Still present: ${JSON.stringify(remaining)}`);
+        lines.push(`Removed: ${JSON.stringify(removed)}`);
       }
     } else {
       const { attempts, matched, mismatched, changed, alreadyMatched } = report;

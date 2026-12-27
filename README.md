@@ -1,4 +1,4 @@
-# Stateprint
+# <img src="https://raw.githubusercontent.com/kyungseopk1m/stateprint/main/docs/logo.svg" width="32" height="32" alt=""> Stateprint
 
 Catch silent overwrites and partial deletes in Playwright tests.
 Written in TypeScript, with no runtime dependencies.
@@ -17,6 +17,7 @@ npm install --save-dev stateprint
 
 Use Node.js 22 or later. TypeScript projects need TypeScript 5.4 or later.
 Start with [a save](#check-a-save) or [a bulk delete](#check-a-bulk-delete).
+See [what's new on main](#collection-checks-on-main) for work since the latest release.
 
 ## Try the demo
 
@@ -136,6 +137,78 @@ If you can fetch **every** ID, use `readAll: () => fetchAllIds()` in place of
 `lookup`. A record can disappear from page one without being deleted. Never
 treat an incomplete page or a failed request as an empty collection.
 
+## Collection checks on main
+
+**Unreleased.** The following two checks are available in the repository.
+They are not in `stateprint@0.1.0`. To try them locally, run `npm ci` and
+`npm pack` in a checkout, then install the resulting archive in your test project.
+
+### Check a batch import
+
+A batch can return HTTP 201 even when the server rejects one document.
+Use keys known before the click, such as unique slugs. This example uses a
+test endpoint that returns the complete list of IDs.
+
+```ts
+import { stateprint } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Import documents',
+  async readAll(): Promise<string[]> {
+    const response = await page.request.get('/document-ids');
+    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+    return response.json();
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Import documents' }).click();
+    await page.getByText('Import complete', { exact: true }).waitFor();
+  },
+  expect: { created: ['alpha', 'beta'] },
+});
+```
+
+```text
+StateprintError: Import documents
+Expected 2 creations, observed 1.
+Still missing: ["beta"]
+Created: ["alpha"]
+```
+
+Match the server's ID types exactly. If `readAll()` returns `[1]` and you ask
+for `'1'`, the string key is absent and Stateprint will run the action.
+
+If any key already exists, Stateprint skips the action. A successful check
+requires every key to appear in the same read. For large collections, use
+`lookup(ids)` with explicit presence results as in the deletion example.
+A creation check verifies presence only. Use isolated data so another writer
+cannot create the same key during the test.
+
+### Catch a delete that went too far
+
+Deleting both selected rows can still be wrong if a third row disappears.
+Add `retained` to the [bulk delete](#check-a-bulk-delete) expectation.
+
+```ts
+const expect = { removed: ['alpha', 'beta'], retained: ['gamma'] };
+```
+
+To opt out, omit `retained`. An empty list or explicit `undefined` is invalid.
+Both readers support explicit protection. A lookup receives the deletion
+targets followed by the protected IDs. Both groups must exist before the
+action. With a complete `readAll()` snapshot, `retained: '*'` protects all
+other IDs present before the action. New IDs are ignored. The check compares
+membership only. A replacement under the same ID can go undetected.
+
+| Code | What happened |
+| --- | --- |
+| `ALREADY_PRESENT` | Creation skipped. See `report.alreadyPresent`. |
+| `NOT_CREATED` | All requested IDs are missing. |
+| `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
+| `UNEXPECTED_REMOVAL` | Protected IDs disappeared. See `report.unexpectedlyRemoved` and check `report.remaining` for partial failure. |
+
+When handling a `StateprintError` in TypeScript, check `'created' in error.report`
+before assuming that a non-deletion report describes an update.
+
 ## Reproduce a partial delete in CouchDB
 
 The [example](https://github.com/kyungseopk1m/stateprint/blob/main/examples/couchdb.mjs) starts a disposable CouchDB 3.5.4 container
@@ -161,6 +234,8 @@ Stateprint · PARTIAL_REMOVAL · Still present: ["alpha"]
 
 The example checks the result against a full database read and removes the
 container on exit. It never connects to an existing CouchDB instance.
+On main it also runs two imports against a CouchDB validation rule. Both
+return HTTP 201. One omits a required title and produces `PARTIAL_CREATION`.
 
 ## Timing and failures
 
@@ -191,7 +266,7 @@ update or `'remaining' in error.report` for a deletion after checking
 | Code | What happened |
 | --- | --- |
 | `ALREADY_MATCHED` | All requested values were already set. Action skipped. |
-| `MISSING_BEFORE` | At least one target was already absent. Action skipped. See `error.missingBefore`. |
+| `MISSING_BEFORE` | A deletion target or an explicitly protected ID was already absent. Action skipped. See `error.missingBefore`. |
 | `NOT_SAVED` | None of the requested changes took effect. |
 | `PARTIAL_SAVE` | Some changes took effect and at least one expected value is missing. |
 | `UNEXPECTED_CHANGE` | A protected field changed. Check `report.mismatched` for other failures. |
@@ -212,6 +287,13 @@ npm run test:browser
 `npm test` includes type checks and installs the packed archive in a temporary
 project to exercise both CommonJS and ESM. The [browser tests](https://github.com/kyungseopk1m/stateprint/tree/main/test/browser)
 use local HTTP servers or the offline demo file. They do not need Docker.
+
+## Contributing
+
+See [CONTRIBUTING.md](https://github.com/kyungseopk1m/stateprint/blob/main/CONTRIBUTING.md)
+for local checks and how to reproduce a wrong result.
+Follow the [security policy](https://github.com/kyungseopk1m/stateprint/security/policy)
+for sensitive reports.
 
 ## License
 
