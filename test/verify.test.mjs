@@ -121,12 +121,24 @@ test('polls the read side until all targets disappear in one snapshot', async ()
   assert.equal(result.attempts, 3);
 });
 
-test('the last observation determines the timeout report', async () => {
+function retryClock(t, lag = 0) {
+  const clock = { now: 0, delays: [] };
+  t.mock.method(performance, 'now', () => clock.now);
+  t.mock.method(globalThis, 'setTimeout', (resume, delay) => {
+    clock.delays.push(delay);
+    clock.now += delay + lag;
+    queueMicrotask(resume);
+  });
+  return clock;
+}
+
+test('a retry needs room for the full interval before the deadline', async (t) => {
+  const clock = retryClock(t);
   let reads = 0;
   await assert.rejects(
     stateprint.verify({
-      readAll: () => (++reads < 3 ? ['a', 'b'] : ['a']),
-      action: () => {},
+      readAll: () => (++reads < 5 ? ['a', 'b'] : ['a']),
+      action() { clock.now += 50; },
       expect: selected,
       timeoutMs: 40,
       intervalMs: 10,
@@ -134,10 +146,97 @@ test('the last observation determines the timeout report', async () => {
     (error) => {
       assert.equal(error.code, 'PARTIAL_REMOVAL');
       assert.deepEqual(error.report.remaining, ['a']);
-      assert.equal(error.report.attempts, reads - 1);
+      assert.equal(error.report.attempts, 4);
       return true;
     },
   );
+  assert.equal(reads, 5);
+  assert.deepEqual(clock.delays, [10, 10, 10]);
+});
+
+test('a short timeout does not shorten the default interval', async (t) => {
+  const clock = retryClock(t);
+  let reads = 0;
+  await assert.rejects(stateprint.verify({
+    readAll: () => (++reads <= 2 ? ['a', 'b'] : []),
+    action() {},
+    expect: selected,
+    timeoutMs: 70,
+  }), { code: 'NOT_REMOVED' });
+  assert.equal(reads, 2);
+  assert.deepEqual(clock.delays, []);
+});
+
+test('a slow first read uses up time available for retries', async (t) => {
+  const clock = retryClock(t);
+  let reads = 0;
+  await assert.rejects(stateprint.verify({
+    readAll() {
+      if (++reads === 2) clock.now += 50;
+      return ['a', 'b'];
+    },
+    action() {},
+    expect: selected,
+    timeoutMs: 70,
+    intervalMs: 20,
+  }), { code: 'NOT_REMOVED' });
+  assert.equal(reads, 2);
+  assert.deepEqual(clock.delays, []);
+});
+
+for (const wake of [19, 20, 65]) {
+  test(`a 20 ms retry budget with a timer that fires at ${wake} ms`, async (t) => {
+    const clock = retryClock(t, wake - 5);
+    let reads = 0;
+    let actions = 0;
+    const result = stateprint.verify({
+      read() {
+        if (++reads <= 2) return { title: 'old' };
+        assert.ok(clock.now < 20, 'must not start another read');
+        clock.now += 10;
+        return { title: 'new' };
+      },
+      action() { actions++; },
+      expect: { saved: { title: 'new' } },
+      timeoutMs: 20,
+      intervalMs: 5,
+    });
+    if (wake < 20) {
+      assert.equal((await result).attempts, 2);
+      assert.equal(reads, 3);
+    } else {
+      await assert.rejects(result, (error) => {
+        assert.equal(error.code, 'NOT_SAVED');
+        assert.equal(error.report.attempts, 1);
+        return true;
+      });
+      assert.equal(reads, 2);
+    }
+    assert.equal(actions, 1);
+    assert.deepEqual(clock.delays, [5]);
+  });
+}
+
+test('a match that finishes after the deadline still requires confirmation', async (t) => {
+  const clock = retryClock(t);
+  const snapshots = [[], [], ['a'], []];
+  await assert.rejects(stateprint.verify({
+    readAll() {
+      if (snapshots.length === 2) clock.now += 20;
+      return snapshots.shift();
+    },
+    action() {},
+    expect: { created: ['a'] },
+    timeoutMs: 20,
+    intervalMs: 5,
+    confirmAfterMs: 30,
+  }), (error) => {
+    assert.equal(error.code, 'NOT_CREATED');
+    assert.equal(error.report.firstMatchAttempt, 2);
+    assert.equal(error.report.attempts, 3);
+    return true;
+  });
+  assert.deepEqual(clock.delays, [5, 30]);
 });
 
 test('propagates callback errors unchanged at every stage', async () => {

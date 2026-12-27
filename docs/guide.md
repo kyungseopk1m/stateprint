@@ -164,14 +164,23 @@ them earlier, which helps with large lists or repeated reads.
 The action runs once after the preconditions pass. Wait for your app's
 completion signal inside `action`. Stateprint checks the result with one
 fresh read. If writes take time to become visible, set `timeoutMs` to retry
-a mismatch. `intervalMs` defaults to 100. Each retry checks the entire
-snapshot. Set request timeouts in your callbacks. Stateprint won't cancel
-a pending request.
+a mismatch. Each retry checks the entire snapshot. The clock starts when
+`action` finishes. Time spent reading counts toward `timeoutMs`. Set request
+timeouts in your callbacks. A read that starts in time can finish later and
+its result still counts.
+
+On `main` (unreleased), a retry must start before the deadline. Stateprint
+waits `intervalMs` (default 100) after each mismatch. If there's too little
+time for the delay or the timer resumes at or past the deadline, the check
+fails with the last mismatch. For example, with `timeoutMs: 70` and the
+default interval, only the first read runs. With `intervalMs: 20`, a retry
+is possible if the first read takes less than 50 ms.
 
 If a write can be rolled back, set `confirmAfterMs` to make one extra read
 after the first match. For example, `timeoutMs: 2000, confirmAfterMs: 500`
 retries mismatches for up to two seconds, then checks again half a second
-after a match. A failed confirmation ends the check immediately. The report
+after a match. This confirmation runs even if the retry deadline has passed.
+A failed confirmation ends the check immediately. The report
 includes `firstMatchAttempt` and describes the final read. Changes between or
 after those reads can go undetected.
 
@@ -391,6 +400,14 @@ contents of a tag under the same ID are invisible to this check.
 The new `MembershipReport` widens `StateprintError.report`. If a final
 `else` used to mean deletion, check `'remaining' in error.report` explicitly.
 Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.
+
+Version 0.2.0 can shorten the last retry delay and start a read after the
+deadline. On `main`, a retry needs time for the full delay before the
+[deadline](#timing-and-failures). If a check relied on that final read,
+increase `timeoutMs` or lower `intervalMs`.
+
+Long lists in `error.message` now show a sample. Check `error.code`,
+`error.report` and `error.missingBefore` instead of matching the message.
 
 ### Upgrading from 0.1.0
 

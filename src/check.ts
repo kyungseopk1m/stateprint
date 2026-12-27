@@ -5,9 +5,9 @@ export interface CheckOptions {
   name?: string;
   /** Run the write and wait for the app to finish. Called at most once. */
   action: () => void | Promise<unknown>;
-  /** How long to retry mismatches after the action. The default is a single read. */
+  /** Time to start retries after the action. The first read always runs. Defaults to 0. */
   timeoutMs?: number;
-  /** Milliseconds between reads. Defaults to 100. */
+  /** Retry delay in milliseconds. Must fit before the deadline. Defaults to 100. */
   intervalMs?: number;
   /** Wait this long after the first match, then require a second match. Off by default. */
   confirmAfterMs?: number;
@@ -51,8 +51,9 @@ export async function run<Report extends object>(
       await wait(confirmAfterMs);
       return { ...(await observe(attempt + 1)), firstMatchAttempt: attempt };
     }
-    const left = deadline - performance.now();
-    if (left <= 0) return report;
-    await wait(Math.min(intervalMs, left));
+    if (deadline - performance.now() <= intervalMs) return report;
+    await wait(intervalMs);
+    // A busy event loop can resume the timer after the deadline.
+    if (performance.now() >= deadline) return report;
   }
 }
