@@ -1,7 +1,6 @@
 {
   "name": "stateprint",
   "version": "0.1.0",
-  "private": true,
   "description": "Catch missing saves, unintended field changes and partial deletes in Playwright tests.",
   "type": "commonjs",
   "exports": {
@@ -21,7 +20,12 @@
     "demo:couchdb": "npm run build && node examples/couchdb.mjs",
     "prepack": "npm run build"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "keywords": ["playwright", "testing", "e2e", "assertions", "data-integrity", "typescript"],
+  "homepage": "https://github.com/kyungseopk1m/stateprint#readme",
+  "bugs": {
+    "url": "https://github.com/kyungseopk1m/stateprint/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kyungseopk1m/stateprint.git"

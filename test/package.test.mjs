@@ -130,14 +130,13 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
   // npm 10 returns an array. npm 12 keys the results by package name.
   const [pack] = Object.values(JSON.parse(output));
   const modules = readdirSync(join(root, 'src')).filter((file) => file.endsWith('.ts'));
-  const allowed = new Set(['package.json', 'README.md', 'LICENSE', 'LICENSE.md']);
+  const expected = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const file of modules) {
     const name = file.slice(0, -3);
-    allowed.add(`dist/${name}.js`);
-    allowed.add(`dist/${name}.d.ts`);
+    expected.add(`dist/${name}.js`);
+    expected.add(`dist/${name}.d.ts`);
   }
-  for (const { path } of pack.files)
-    assert.ok(allowed.has(path), `Unexpected file in package: ${path}`);
+  assert.deepEqual(new Set(pack.files.map(file => file.path)), expected);
 
   writeFileSync(join(cwd, 'package.json'), '{"private":true}');
   const install = ['install', '--offline', '--ignore-scripts', '--no-fund', '--no-audit'];

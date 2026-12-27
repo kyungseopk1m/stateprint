@@ -7,18 +7,27 @@ Two tabs open the same profile. One saves a new city. The other renames Lee
 to Sam and sends an old copy of the form. A test that checks the new name
 passes. Stateprint checks the other fields too when you set `unchanged: '*'`.
 
-![The name matches, but Stateprint flags the city changing from Paris to London](docs/playground.png)
+![The name matches, but Stateprint flags the city changing from Paris to London](https://raw.githubusercontent.com/kyungseopk1m/stateprint/main/docs/playground.png)
 
-## Try it
-
-From a checkout with Node.js 22 or later, run these two commands.
+## Install
 
 ```sh
+npm install --save-dev stateprint
+```
+
+Use Node.js 22 or later. TypeScript projects need TypeScript 5.4 or later.
+Start with [a save](#check-a-save) or [a bulk delete](#check-a-bulk-delete).
+
+## Try the demo
+
+```sh
+git clone https://github.com/kyungseopk1m/stateprint.git
+cd stateprint
 npm ci
 npm run demo
 ```
 
-Open the printed file URL. The [playground](examples/playground) runs the
+Open the printed file URL. The [playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples/playground) runs the
 package against an in-memory profile. No browser download, server, or Docker
 setup is needed.
 
@@ -28,7 +37,6 @@ setup is needed.
    that never took effect.
 
 For a real backend, [reproduce a partial delete in CouchDB](#reproduce-a-partial-delete-in-couchdb).
-To use the local package in your tests, [install the archive](#run-locally).
 
 ## Check a save
 
@@ -130,10 +138,10 @@ treat an incomplete page or a failed request as an empty collection.
 
 ## Reproduce a partial delete in CouchDB
 
-The [example](examples/couchdb.mjs) starts a disposable CouchDB 3.5.4 container
+The [example](https://github.com/kyungseopk1m/stateprint/blob/main/examples/couchdb.mjs) starts a disposable CouchDB 3.5.4 container
 and opens Fauxton 1.3.9 in Chromium. It deletes two documents, then repeats
 the test in a fresh database with one edit between selection and deletion.
-You'll need a local Docker daemon and Node.js 22 or later.
+Start Docker and run these commands from the cloned repository.
 
 ```sh
 npm ci
@@ -190,10 +198,9 @@ update or `'remaining' in error.report` for a deletion after checking
 | `NOT_REMOVED` | All selected records remain. |
 | `PARTIAL_REMOVAL` | Some selected records remain. |
 
-## Run locally
+## Run the tests
 
-Use Node.js 22 or later. TypeScript projects need TypeScript 5.4 or later.
-The package is private and hasn't been published to npm.
+From the repository root, run the following commands.
 
 ```sh
 npm ci
@@ -203,8 +210,9 @@ npm run test:browser
 ```
 
 `npm test` includes type checks and installs the packed archive in a temporary
-project to exercise both CommonJS and ESM. The [browser tests](test/browser)
+project to exercise both CommonJS and ESM. The [browser tests](https://github.com/kyungseopk1m/stateprint/tree/main/test/browser)
 use local HTTP servers or the offline demo file. They do not need Docker.
 
-To try Stateprint in another project, run `npm pack` here and install the
-archive there with `npm install -D /path/to/stateprint-0.1.0.tgz`.
+## License
+
+[MIT](https://github.com/kyungseopk1m/stateprint/blob/main/LICENSE)
