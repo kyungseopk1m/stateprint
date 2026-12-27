@@ -2,6 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stateprint, StateprintError } from 'stateprint';
 
+test('retention protects existing assignments but permits new ones', async () => {
+  const link = (record, tag) => JSON.stringify([record, tag]);
+  const target = link('A', 'blue');
+  const other = link('A', 'red');
+  const kept = link('B', 'blue');
+  const added = link('B', 'green');
+  for (const loseOther of [false, true]) {
+    let rows = [target, other, kept];
+    const result = stateprint.verify({
+      readAll: () => rows,
+      action() { rows = loseOther ? [kept, added] : [other, kept, added]; },
+      expect: { removed: [target], retained: '*' },
+    });
+    if (loseOther) {
+      await assert.rejects(result, (error) => {
+        assert.equal(error.code, 'UNEXPECTED_REMOVAL');
+        assert.deepEqual(error.report.unexpectedlyRemoved, [other]);
+        return true;
+      });
+    } else {
+      assert.deepEqual((await result).removed, [target]);
+    }
+  }
+});
+
 const unexpected = () => assert.fail('Nothing should run');
 
 test('ambiguous or invalid collections fail before a read or write', async () => {

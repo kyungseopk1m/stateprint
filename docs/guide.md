@@ -363,6 +363,27 @@ go undetected. If a write has already run, Stateprint cannot undo it.
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
 | `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
 
+### Remove a tag from one of two records
+
+Suppose records A and B both have the tag `blue`. You remove it from A.
+The tag still exists, so checking a list of tag names cannot tell you
+which record lost it. Choose an ID for the relationship you want to check.
+
+| What should the test prove? | What to read and check |
+| --- | --- |
+| A lost blue and B kept it. | Use `lookup` with record IDs. Set `present` to whether the record has blue. Expect `{ removed: ['A'], retained: ['B'] }`. |
+| No other tag assignment on A or B disappeared. | Return every assignment on those records from `readAll`. Use `JSON.stringify([recordId, tagId])` as the ID. Expect `{ removed: [JSON.stringify(['A', 'blue'])], retained: '*' }`. |
+| The result must match the initial assignments minus A's blue tag exactly. | Compare sets in Playwright. Check that the target existed before removing it from the expected set. This catches unexpected additions too. |
+
+The first check requires B to have blue before the action. The other two
+start from whatever assignments they find. Check B explicitly there if
+its initial tag matters.
+
+With one GET per record, all three approaches need four GETs for a
+successful run without retries or confirmation. If your setup guarantees
+the starting state, two Playwright assertions after the action need only
+two GETs.
+
 ### Protect a tag list
 
 Available on `main`. This check is unreleased.
