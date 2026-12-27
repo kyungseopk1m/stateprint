@@ -419,6 +419,19 @@ contents of a tag under the same ID are invisible to this check.
 
 ### Upgrading from 0.2.0 (unreleased)
 
+On `main`, `verify` checks the object's own string keys. An unknown option
+throws a `TypeError` before the first read or write. Version 0.2.0 silently
+ignores it. Check the spelling
+of `confirmAfterMs` and put `unchanged` or `retained` inside `expect`.
+If a fixture includes extra properties such as a test case ID, pass just
+the check options to `verify`. This also applies to class instances and
+objects built with spread syntax, where TypeScript can miss extra keys.
+
+```ts
+const { caseId, ...check } = fixture;
+await stateprint.verify(check);
+```
+
 The new `MembershipReport` widens `StateprintError.report`. If a final
 `else` used to mean deletion, check `'remaining' in error.report` explicitly.
 Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.

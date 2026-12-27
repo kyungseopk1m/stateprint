@@ -33,9 +33,15 @@ function isCreation(check: CollectionCheck): check is CreationCheck<RecordId> {
   return Object.hasOwn(check.expect, 'created');
 }
 
-function checkKeys(expect: object, allowed: string[]) {
-  if (Object.getOwnPropertyNames(expect).some((key) => !allowed.includes(key))) {
-    throw new TypeError(`Expected only these keys in expect: ${allowed.join(', ')}.`);
+function checkKeys(input: object, allowed: string[], source: 'expect' | 'the check' = 'expect') {
+  for (const key of Object.getOwnPropertyNames(input)) {
+    if (allowed.includes(key)) continue;
+    if (source === 'the check' && (key === 'unchanged' || key === 'retained')) {
+      throw new TypeError(
+        'Use expect.unchanged for saves or collection checks and expect.retained for imports or deletions.',
+      );
+    }
+    throw new TypeError(`Expected only these keys in ${source}: ${allowed.join(', ')}.`);
   }
 }
 
@@ -68,6 +74,10 @@ function verify<Row extends object = Record<string, FieldValue>>(
 async function verify(check: CollectionCheck | UpdateInput) {
   const { expect } = check;
   if (!expect || typeof expect !== 'object') throw new TypeError('Provide an expectation.');
+  checkKeys(check, [
+    'name', 'read', 'readAll', 'lookup', 'action', 'expect', 'compare',
+    'timeoutMs', 'intervalMs', 'confirmAfterMs',
+  ], 'the check');
   if (check.compare !== undefined && (check.compare !== 'json' || !('read' in check))) {
     throw new TypeError("Use compare: 'json' with read() for an update.");
   }
