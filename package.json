@@ -1,7 +1,7 @@
 {
   "name": "stateprint",
   "version": "0.1.0",
-  "description": "Catch missing saves, unintended field changes and partial deletes in Playwright tests.",
+  "description": "Check for lost saves, missing records and unintended deletions in Playwright tests.",
   "type": "commonjs",
   "exports": {
     ".": {
@@ -14,7 +14,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && tsc -p test/tsconfig.json && node --test test/*.test.mjs",
+    "test": "npm run build && tsc -p test/tsconfig.json && node --test test/*.test.mjs && publint --strict",
     "test:browser": "npm run build && node --test test/browser/*.test.mjs",
     "demo": "npm run build && node examples/playground/build.mjs",
     "demo:couchdb": "npm run build && node examples/couchdb.mjs",
@@ -33,6 +33,7 @@
   "devDependencies": {
     "esbuild": "0.28.2",
     "playwright": "1.66.1",
+    "publint": "0.3.25",
     "typescript": "5.9.3"
   }
 }
