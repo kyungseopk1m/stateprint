@@ -11,6 +11,7 @@ export interface Presence<Id extends RecordId> {
 type LookupId<Id extends RecordId> = Id | (Id extends string ? string : number);
 
 export interface Lookup<Id extends RecordId> {
+  compare?: never;
   /** Return one explicit presence result for each requested ID. */
   lookup: (ids: readonly Id[]) => Awaitable<readonly Presence<LookupId<Id>>[]>;
   readAll?: never;
@@ -24,6 +25,7 @@ export interface IdSnapshot<Id extends RecordId> {
 }
 
 export interface List<Id extends RecordId> {
+  compare?: never;
   /** Return every ID. Include the server total to catch incomplete reads. */
   readAll: () => Awaitable<readonly Id[] | IdSnapshot<Id>>;
   lookup?: never;

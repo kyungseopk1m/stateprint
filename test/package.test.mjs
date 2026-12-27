@@ -68,6 +68,13 @@ const page = {
         button = 'Save';
         notice = 'Saved';
         body = { name: clicked ? 'Sam' : 'Lee', city: clicked && fail ? 'Oslo' : 'Paris' };
+      } else if (path === '/bookmarks/42') {
+        button = 'Save bookmark';
+        notice = 'Bookmark saved';
+        body = {
+          title: clicked ? 'Reading list' : 'Old',
+          tags: clicked && fail ? ['first'] : ['first', 'second'],
+        };
       } else if (path === '/lookup?id=alpha&id=beta') {
         button = 'Delete both documents';
         notice = 'Documents deleted';
@@ -109,10 +116,10 @@ async function checkExamples(cwd) {
   const blocks = [...examples.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
     /^import .* from ['"]stateprint['"]/.test(code),
   );
-  const codes = new Set([
-    'UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION', 'COLLECTION_CHANGED',
-  ]);
-  assert.equal(blocks.length, codes.size);
+  const codes = [
+    'UNEXPECTED_CHANGE', 'UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION', 'COLLECTION_CHANGED',
+  ];
+  assert.equal(blocks.length, codes.length);
   const files = blocks.map(([, code], i) => {
     const file = join(cwd, `example-${i}.mts`);
     writeFileSync(file, pageDouble + code);
@@ -128,7 +135,9 @@ async function checkExamples(cwd) {
     // The query string creates a fresh module with a different server outcome.
     await import(url);
     await assert.rejects(import(url + '?fail'), (error) => {
-      assert.ok(codes.delete(error.code), `Unexpected error: ${error}`);
+      const index = codes.indexOf(error.code);
+      assert.notEqual(index, -1, `Unexpected error: ${error}`);
+      codes.splice(index, 1);
       if ('changed' in error.report) assert.equal(error.code, 'UNEXPECTED_CHANGE');
       else if ('created' in error.report) assert.equal(error.code, 'PARTIAL_CREATION');
       else if ('unexpectedlyAdded' in error.report) assert.equal(error.code, 'COLLECTION_CHANGED');

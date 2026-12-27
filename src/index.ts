@@ -9,6 +9,8 @@ import type { List, Lookup, RecordId } from './presence.js';
 import {
   verifyUpdate,
   type FieldValue,
+  type JsonUpdateCheck,
+  type JsonValue,
   type UpdateCheck,
   type UpdateInput,
   type UpdateReport,
@@ -19,7 +21,7 @@ export type { IdSnapshot, Presence, RecordId } from './presence.js';
 export type { CreationCheck, CreationReport } from './creation.js';
 export type { MembershipCheck, MembershipReport } from './membership.js';
 export type { RemovalCheck, RemovalReport } from './removal.js';
-export type { UpdateCheck, UpdateReport } from './update.js';
+export type { JsonUpdateCheck, UpdateCheck, UpdateReport } from './update.js';
 
 type CollectionCheck = RemovalCheck<RecordId> | CreationCheck<RecordId> | MembershipCheck<RecordId>;
 
@@ -57,12 +59,18 @@ function verify<Id extends RecordId>(
   check: MembershipCheck<Id>,
 ): Promise<MembershipReport<Id>>;
 // An open contextual type lets inline read() methods infer their own return shape.
+function verify<Row extends object = Record<string, JsonValue>>(
+  check: JsonUpdateCheck<Row>,
+): Promise<UpdateReport>;
 function verify<Row extends object = Record<string, FieldValue>>(
   check: UpdateCheck<Row>,
 ): Promise<UpdateReport>;
 async function verify(check: CollectionCheck | UpdateInput) {
   const { expect } = check;
   if (!expect || typeof expect !== 'object') throw new TypeError('Provide an expectation.');
+  if (check.compare !== undefined && (check.compare !== 'json' || !('read' in check))) {
+    throw new TypeError("Use compare: 'json' with read() for an update.");
+  }
   if ('read' in check) {
     checkKeys(expect, ['saved', 'unchanged']);
     if ('lookup' in check || 'readAll' in check || !Object.hasOwn(expect, 'saved')) {

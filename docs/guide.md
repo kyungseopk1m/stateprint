@@ -30,6 +30,50 @@ field must exist on each read.
 The report lists field names in `matched`, `mismatched`, `alreadyMatched`
 and `changed`. Stateprint keeps field values out of the report.
 
+### Compare arrays and nested fields
+
+Available on `main`. This option is unreleased.
+
+One tab adds a tag to a bookmark. Another still has the old list of tags.
+Saving a new title from the older tab can drop the tag. Use
+`compare: 'json'` with `read()` to check the array directly.
+
+```ts
+import { stateprint } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Rename bookmark',
+  compare: 'json',
+  async read() {
+    const response = await page.request.get('/bookmarks/42');
+    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+    const { title, tags }: { title: string; tags: string[] } = await response.json();
+    return { title, tags };
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Save bookmark' }).click();
+    await page.getByText('Bookmark saved', { exact: true }).waitFor();
+  },
+  expect: { saved: { title: 'Reading list' }, unchanged: '*' },
+});
+```
+
+```text
+StateprintError: Rename bookmark
+Expected to stay unchanged: ["tags"]
+Matched: ["title"]
+```
+
+Each top-level field is compared as a whole. To check a change to `tags`,
+put the entire expected array in `saved`. Order and duplicates matter in
+arrays. If order is irrelevant, return `[...tags].sort()` and use the same
+ordering in `saved`. Object key order is ignored. Reports show only
+top-level field names.
+
+Use plain JSON data. Values such as dates must be converted explicitly.
+Stateprint rejects cycles, sparse arrays and nested `undefined` values.
+Without this option, compared fields must still be scalar.
+
 ## Check a bulk delete
 
 A batch can return HTTP 201 even when one item failed. Supply a lookup that

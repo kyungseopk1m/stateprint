@@ -1,34 +1,65 @@
 import { options, run, type Awaitable, type CheckOptions } from './check.js';
 import { StateprintError } from './error.js';
+import { jsonKey } from './json.js';
 
 export type FieldValue = string | number | boolean | null;
-type Field<Row> = {
-  [Key in keyof Row]-?: Row[Key] extends FieldValue ? Key : never;
+export type JsonValue = FieldValue | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+// Check union members separately. A wider object could otherwise hide a Date
+// behind a compatible sibling whose only property is an ID.
+type NonJson<T, Seen = never> =
+  0 extends (1 & T) ? never : // Untyped API responses are validated at runtime.
+  T extends JsonValue ? never :
+  T extends (...args: never[]) => unknown ? T :
+  T extends Seen ? never :
+  T extends readonly (infer Item)[] ? NonJson<Item, Seen | T> :
+  T extends object ? NonJson<Required<T>[keyof T], Seen | T> :
+  T;
+
+type Comparable<T, Json extends boolean> = Json extends true
+  ? [NonJson<T>] extends [never] ? T : never
+  : FieldValue;
+type AllFields<Row, Json extends boolean> = {
+  [Key in keyof Row]-?: Comparable<Required<Row>[Key], Json>;
+};
+type Field<Row, Json extends boolean> = {
+  [Key in keyof Row]-?: Row[Key] extends Comparable<Row[Key], Json> ? Key : never;
 }[keyof Row] &
   string;
 
-type Saved<Row> = {
-  [Key in Field<Row>]: Pick<Row, Key> & Partial<Pick<Row, Field<Row>>>;
-}[Field<Row>];
+type Saved<Row, Keys extends keyof Row> = {
+  [Key in Keys]: Pick<Row, Key> & Partial<Pick<Row, Keys>>;
+}[Keys];
 
 export interface UpdateInput extends CheckOptions {
+  compare?: 'json';
   read: () => Awaitable<object>;
   expect: { saved: object; unchanged?: readonly string[] | '*' };
 }
 
-export interface UpdateCheck<Row extends object> extends UpdateInput {
+interface Fields<Row extends object, Json extends boolean> extends UpdateInput {
   lookup?: never;
   readAll?: never;
   /** Read one record from the source of truth. */
   read: () => Awaitable<Row>;
   expect: NoInfer<{
-    saved: Saved<Row>;
+    saved: Saved<Row, Field<Row, Json>>;
     created?: never;
     removed?: never;
     retained?: never;
-    /** Protect named fields, or use '*' to check all other fields of a flat record. */
-    unchanged?: readonly Field<Row>[] | (Required<Row>[keyof Row] extends FieldValue ? '*' : never);
+    /** Protect named fields, or use '*' to check all other fields. */
+    unchanged?: readonly Field<Row, Json>[] |
+      (Required<Row> extends AllFields<Row, Json> ? '*' : never);
   }>;
+}
+
+export interface UpdateCheck<Row extends object> extends Fields<Row, false> {
+  compare?: never;
+}
+
+export interface JsonUpdateCheck<Row extends object> extends Fields<Row, true> {
+  /** Compare JSON fields by value. Array order matters, object key order doesn't. */
+  compare: 'json';
 }
 
 /** Field names only. Snapshots may contain sensitive values. */
@@ -49,7 +80,7 @@ function record(value: unknown, source: string): asserts value is Record<string,
   }
 }
 
-function snapshot(row: unknown, fields: string[], source: string, all = false) {
+function snapshot(row: unknown, fields: string[], source: string, json: boolean, all = false) {
   record(row, source);
   const values = new Map<string, FieldValue>();
   for (const key of fields) {
@@ -61,6 +92,13 @@ function snapshot(row: unknown, fields: string[], source: string, all = false) {
     }
   }
   for (const key of all ? Object.keys(row) : fields) {
+    if (json) {
+      const label = `${source} field ${JSON.stringify(key)}`;
+      const property = Object.getOwnPropertyDescriptor(row, key);
+      if (!property || !('value' in property)) throw new TypeError(`${label} must be a JSON value.`);
+      values.set(key, jsonKey(property.value, label));
+      continue;
+    }
     const value = row[key];
     if (
       value !== null &&
@@ -99,8 +137,9 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   ) {
     throw new TypeError('Use distinct, non-blank field names across saved and unchanged.');
   }
-  const wanted = snapshot(saved, keys, 'expect.saved');
-  const before = snapshot(await read(), fields, 'read() before the action', all);
+  const json = check.compare === 'json';
+  const wanted = snapshot(saved, keys, 'expect.saved', json);
+  const before = snapshot(await read(), fields, 'read() before the action', json, all);
   const alreadyMatched = keys.filter((key) => before.get(key) === wanted.get(key));
 
   const protectedFields = [...before.keys()].filter((key) => !wanted.has(key));
@@ -127,7 +166,7 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   const report = await run(
     config,
     async (attempts) => {
-      const after = snapshot(await read(), fields, 'read() after the action', all);
+      const after = snapshot(await read(), fields, 'read() after the action', json, all);
       return compare(after, attempts);
     },
     matches,

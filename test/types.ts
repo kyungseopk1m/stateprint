@@ -293,3 +293,77 @@ stateprint.verify({
   action() {},
   expect: { saved: { name: 'Sam' }, unchanged: '*' },
 });
+
+interface Settings {
+  enabled: boolean;
+  colors: string[];
+}
+interface Bookmark {
+  title: string;
+  tags: readonly string[];
+  settings: Settings;
+}
+declare const bookmark: () => Promise<Bookmark>;
+const bookmarkCheck: import('stateprint').JsonUpdateCheck<Bookmark> = {
+  read: bookmark,
+  compare: 'json',
+  action() {},
+  expect: { saved: { title: 'New' }, unchanged: '*' },
+};
+const bookmarkResult: Promise<import('stateprint').UpdateReport> = stateprint.verify(bookmarkCheck);
+stateprint.verify({
+  read: bookmark,
+  compare: 'json',
+  action() {},
+  expect: { saved: { settings: { enabled: true, colors: [] } }, unchanged: ['tags'] },
+});
+stateprint.verify({
+  async read() { return { title: 'Old', tags: ['one'] }; },
+  compare: 'json',
+  action() {},
+  expect: { saved: { tags: ['one', 'two'] }, unchanged: '*' },
+});
+stateprint.verify({ read: json, compare: 'json', action() {}, expect: { saved: { tags: [] }, unchanged: '*' } });
+// @ts-expect-error Arrays require explicit JSON comparison.
+stateprint.verify({ read: bookmark, action() {}, expect: { saved: { tags: ['new'] } } });
+// @ts-expect-error The array element type comes from the reader.
+stateprint.verify({ read: bookmark, compare: 'json', action() {}, expect: { saved: { tags: [1] } } });
+// @ts-expect-error Compare the full nested value.
+stateprint.verify({ read: bookmark, compare: 'json', action() {}, expect: { saved: { settings: { enabled: true } } } });
+// @ts-expect-error A JSON check still requires real keys.
+stateprint.verify({ read: bookmark, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: ['city'] } });
+// @ts-expect-error JSON comparison only applies to a record.
+stateprint.verify({ readAll: listTags, compare: 'json', action() {}, expect: { unchanged: '*' } });
+const mixedComparison = { readAll: listTags, compare: 'json', action() {}, expect: { created: [1] } } as const;
+// @ts-expect-error Passing through a variable should reject the same incompatible options.
+stateprint.verify(mixedComparison);
+declare const timestamped: () => { name: string; modified: Date; points: bigint[] };
+// @ts-expect-error Dates and bigint arrays aren't JSON fields.
+stateprint.verify({ read: timestamped, compare: 'json', action() {}, expect: { saved: { name: 'New' }, unchanged: '*' } });
+stateprint.verify({ read: timestamped, compare: 'json', action() {}, expect: { saved: { name: 'New' } } });
+// @ts-expect-error An inline async method still determines the element type.
+stateprint.verify({ async read() { return { tags: ['one'] }; }, compare: 'json', action() {}, expect: { saved: { tags: [1] } } });
+// @ts-expect-error An inline async method must return all named fields.
+stateprint.verify({ async read() { return { tags: ['one'] }; }, compare: 'json', action() {}, expect: { saved: { missing: 'a' } } });
+stateprint.verify({
+  async read() { return await bookmark(); },
+  compare: 'json',
+  action() {},
+  expect: { saved: { title: 'New' }, unchanged: '*' },
+});
+
+interface Owner { id: number }
+interface Reviewer { id: number; since: Date }
+declare const withReviewer: () => { title: string; owner: Owner; reviewer: Reviewer };
+// @ts-expect-error A compatible sibling shape cannot hide an unsupported field.
+stateprint.verify({ read: withReviewer, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+declare const people: () => { title: string; person: Owner | Reviewer; team: (Owner | Reviewer)[] };
+// @ts-expect-error Every member of a union must be comparable.
+stateprint.verify({ read: people, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+// @ts-expect-error A compatible union member cannot hide a nested Date.
+stateprint.verify({ read: people, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: ['person'] } });
+// @ts-expect-error An array can also contain a union.
+stateprint.verify({ read: people, compare: 'json', action() {}, expect: { saved: { team: [] } } });
+interface Folder { title: string; children: Folder[] }
+declare const folders: () => { title: string; data: Folder };
+stateprint.verify({ read: folders, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
