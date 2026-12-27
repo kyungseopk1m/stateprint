@@ -71,10 +71,11 @@ const page = {
         button = 'Delete both documents';
         notice = 'Documents deleted';
         body = [{ id: 'alpha', present: !clicked }, { id: 'beta', present: !clicked || fail }];
-      } else if (path === '/document-ids') {
+      } else if (path === '/documents') {
         button = 'Import documents';
         notice = 'Import complete';
-        body = !clicked ? [] : fail ? ['alpha'] : ['alpha', 'beta'];
+        const keys = !clicked ? [] : fail ? ['alpha'] : ['alpha', 'beta'];
+        body = { count: keys.length, results: keys.map(slug => ({ slug })) };
       } else throw new Error('Unexpected request: ' + path);
       return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
     },
@@ -90,12 +91,14 @@ const page = {
 };
 `;
 
-async function checkReadme(cwd) {
+async function checkExamples(cwd) {
   const readme = readFileSync(join(cwd, 'node_modules/stateprint/README.md'), 'utf8').replaceAll(
     '\r\n',
     '\n',
   );
-  const blocks = [...readme.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
+  const guide = readFileSync(join(root, 'docs/guide.md'), 'utf8').replaceAll('\r\n', '\n');
+  const examples = [readme, guide].join('\n');
+  const blocks = [...examples.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
     /^import .* from ['"]stateprint['"]/.test(code),
   );
   const codes = new Set(['UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL', 'PARTIAL_CREATION']);
@@ -120,8 +123,8 @@ async function checkReadme(cwd) {
       else if ('created' in error.report) assert.equal(error.code, 'PARTIAL_CREATION');
       else assert.equal(error.code, 'PARTIAL_REMOVAL');
       assert.ok(
-        readme.includes('```text\n' + error + '\n```'),
-        `README output differs from ${error}`,
+        examples.includes('```text\n' + error + '\n```'),
+        `Documented output differs from ${error}`,
       );
       return true;
     });
@@ -166,5 +169,5 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
   for (const ext of ['cjs', 'mjs']) {
     execFileSync(process.execPath, ['--unhandled-rejections=strict', 'consumer.' + ext], options);
   }
-  await t.test('README examples match the installed package', () => checkReadme(cwd));
+  await t.test('README and guide examples match the installed package', () => checkExamples(cwd));
 });

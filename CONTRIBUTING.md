@@ -26,8 +26,9 @@ npm run test:browser
 ```
 
 - `npm test` builds the library, checks types, runs the unit tests and
-  installs the packed archive in a fresh project. It checks the README
-  against that installation and runs publint in strict mode.
+  installs the packed archive in a fresh project. It runs examples from the
+  README and the [guide](docs/guide.md) against that installation and
+  runs publint in strict mode.
 - `npm run test:browser` uses Chromium with local HTTP servers and an
   offline HTML file. The test data is disposable.
 - `npm run demo:couchdb` is optional. It starts its own local Docker

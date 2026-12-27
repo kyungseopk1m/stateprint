@@ -1,0 +1,218 @@
+# Stateprint guide
+
+See the [quick start](../README.md#check-a-save) for a complete Playwright test.
+TypeScript projects need TypeScript 5.4 or later.
+
+## Check a save
+
+Use `expect.saved` for the fields you intend to change. Choose what else to protect.
+
+- `unchanged: '*'` checks every other field returned by `read()`. It catches
+  values that changed, appeared or disappeared. Return a flat object and
+  leave out fields that change on every save, such as `updatedAt`. Only the
+  keys your reader returns are checked. For example, returning just
+  `{ name, city }` means a change to `email` will go undetected.
+- `unchanged: ['city']` protects just the fields you name. Use this if the
+  response includes unrelated fields or nested data.
+- Omit `unchanged` to check only `saved`. A saved field that already matched
+  still has to keep its value.
+
+Use a fresh read of the same record each time. The baseline is the server
+value just before the action. Isolate your test data because other writers
+can also change a field during the check.
+
+Put at least one field in `saved`. Use strings, finite numbers, booleans, or
+`null`. For optional values, use `nickname: row.nickname ?? null` if absence
+means null in your API. An omitted key and a key containing `undefined`
+are different. The latter is invalid even with `'*'`. Every explicitly named
+field must exist on each read.
+
+The report lists field names in `matched`, `mismatched`, `alreadyMatched`
+and `changed`. Stateprint keeps field values out of the report.
+
+## Check a bulk delete
+
+A batch can return HTTP 201 even when one item failed. Supply a lookup that
+returns one row per requested ID, including explicit absences such as
+`{ id: 'alpha', present: false }`.
+
+```ts
+import { stateprint } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Delete selected documents',
+  async lookup(ids) {
+    const query = new URLSearchParams(ids.map(id => ['id', id]));
+    const response = await page.request.get('/lookup?' + query);
+    if (!response.ok()) throw new Error(`Lookup failed (${response.status()})`);
+    return response.json();
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Delete both documents' }).click();
+    await page.getByText('Documents deleted', { exact: true }).waitFor();
+  },
+  expect: { removed: ['alpha', 'beta'] },
+});
+```
+
+```text
+StateprintError: Delete selected documents
+Expected 2 deletions, observed 1.
+Still present: ["beta"]
+Removed: ["alpha"]
+```
+
+IDs must be unique, nonblank strings or safe integers. `1` and `"1"` are distinct.
+Missing rows, unexpected IDs, duplicates and invalid `present` flags raise a
+`TypeError`. The report lists the selected IDs in `removed` and `remaining`.
+
+If you can fetch **every** ID, use `readAll: () => fetchAllIds()` in place of
+`lookup`. A record can disappear from page one without being deleted. Never
+treat an incomplete page or a failed request as an empty collection.
+
+## Timing and failures
+
+The action runs once after the preconditions pass. Wait for your app's
+completion signal inside `action`. Stateprint checks the result with one
+fresh read. If writes take time to become visible, set `timeoutMs` to retry
+a mismatch. `intervalMs` defaults to 100. Each retry checks the entire
+snapshot. Set request timeouts in your callbacks. Stateprint won't cancel
+a pending request.
+
+If a write can be rolled back, set `confirmAfterMs` to make one extra read
+after the first match. For example, `timeoutMs: 2000, confirmAfterMs: 500`
+retries mismatches for up to two seconds, then checks again half a second
+after a match. A failed confirmation ends the check immediately. The report
+includes `firstMatchAttempt` and describes the final read. Changes between or
+after those reads can go undetected.
+
+`verify` returns a report with `name` and `attempts` (reads after the action).
+On a mismatch it throws a `StateprintError` with a `report` and a `code`.
+Field names, record IDs and labels can appear in failure messages.
+Keep sensitive data out of them.
+Errors from your callbacks propagate unchanged.
+
+In TypeScript, narrow the report with `'changed' in error.report` for an
+update or `'remaining' in error.report` for a deletion after checking
+`error instanceof StateprintError`.
+
+| Code | What happened |
+| --- | --- |
+| `ALREADY_MATCHED` | All requested values were already set. Action skipped. |
+| `MISSING_BEFORE` | A required ID was already absent. Action skipped. See `error.missingBefore`. |
+| `NOT_SAVED` | None of the requested changes took effect. |
+| `PARTIAL_SAVE` | Some changes took effect and at least one expected value is missing. |
+| `UNEXPECTED_CHANGE` | A protected field changed. Check `report.mismatched` for other failures. |
+| `NOT_REMOVED` | All selected records remain. |
+| `PARTIAL_REMOVAL` | Some selected records remain. |
+
+## Collection checks on main
+
+**Unreleased.** The following checks are available in the repository.
+They are not in `stateprint@0.1.0`. To try them locally, run `npm ci` and
+`npm pack` in a checkout, then install the resulting archive in your test project.
+
+### Check a batch import
+
+A batch can return HTTP 201 even when the server rejects one document.
+Use keys you know before the click, such as unique slugs. A display name
+works only if the app enforces uniqueness. If the server assigns IDs, use
+a unique reference you control. Without one, a name match cannot establish
+which record was created.
+
+This example reads a small collection from an endpoint that returns a
+`count` and a `results` array.
+
+```ts
+import { stateprint, type IdSnapshot } from 'stateprint';
+
+await stateprint.verify({
+  name: 'Import documents',
+  async readAll(): Promise<IdSnapshot<string>> {
+    const response = await page.request.get('/documents');
+    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+    const { count, results } = await response.json();
+    return { ids: results.map((doc: { slug: string }) => doc.slug), total: count };
+  },
+  async action() {
+    await page.getByRole('button', { name: 'Import documents' }).click();
+    await page.getByText('Import complete', { exact: true }).waitFor();
+  },
+  expect: { created: ['alpha', 'beta'] },
+});
+```
+
+```text
+StateprintError: Import documents
+Expected 2 creations, observed 1.
+Still missing: ["beta"]
+Created: ["alpha"]
+```
+
+Match the server's ID types exactly. If `readAll()` returns `[1]` and you ask
+for `'1'`, the string key is absent and Stateprint will run the action.
+
+If any key already exists, Stateprint skips the action. A successful check
+requires every key to appear in the same read. For large collections, use
+`lookup(ids)` with explicit presence results as in the [deletion example](#check-a-bulk-delete).
+A creation check verifies presence only. Use isolated data so another writer
+cannot create the same key during the test.
+
+### Detect incomplete reads
+
+Suppose the first page shows one tag and the server reports two. Passing
+just the first page to `readAll()` can hide an existing tag during creation
+or leave it unprotected during deletion.
+
+Return `{ ids, total }` as above to compare the number of unique IDs with
+the server's total for the same collection. Fetch every page yourself or
+use `lookup(ids)`. Keep the same return format on every read.
+
+- A mismatch before the action throws a `TypeError` and skips the write.
+- A mismatch after the action stops the check, including retries and
+  confirmation. A write may already have happened.
+- A plain array still works if your endpoint guarantees a complete list.
+
+For example, a reader that returns one of two IDs fails before the write.
+
+```text
+TypeError: Count mismatch in readAll() before the action. Server total 2, received 1.
+```
+
+Use an independent total. Setting `total` to `ids.length` cannot catch
+missing pages. A matching count cannot rule out stale or filtered results,
+or changes made between page requests.
+
+### Catch a delete that went too far
+
+Deleting both selected rows can still be wrong if a third row disappears.
+Add `retained` to the [bulk delete](#check-a-bulk-delete) expectation.
+
+```ts
+const expect = { removed: ['alpha', 'beta'], retained: ['gamma'] };
+```
+
+To opt out, omit `retained`. An empty list or explicit `undefined` is invalid.
+Both readers support explicit protection. A lookup receives the deletion
+targets followed by the protected IDs. Both groups must exist before the
+action or the check stops with `MISSING_BEFORE`.
+
+With a complete `readAll()` snapshot, `retained: '*'` protects all other IDs
+present before the action. New IDs are ignored. The check compares
+membership only. A replacement under the same ID can go undetected.
+
+| Code | What happened |
+| --- | --- |
+| `ALREADY_PRESENT` | Creation skipped. See `report.alreadyPresent`. |
+| `NOT_CREATED` | All requested IDs are missing. |
+| `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
+| `UNEXPECTED_REMOVAL` | Protected IDs disappeared. See `report.unexpectedlyRemoved` and check `report.remaining` for partial failure. |
+
+### TypeScript migration notes
+
+If you call `readAll` through a `RemovalCheck` type, its result can now be an
+array or an `IdSnapshot`. Use `'ids' in result` to narrow the object form.
+Functions that declare their own array return type can keep it.
+
+When handling a `StateprintError` in TypeScript, check `'created' in error.report`
+before assuming that a non-deletion report describes an update.
