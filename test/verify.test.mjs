@@ -197,7 +197,7 @@ test('malformed reads are not evidence that the records disappeared', async () =
       action: () => {},
       expect: selected,
     }),
-    /readAll\(\) after the action/,
+    /readAll\(\) after the action must return an array of IDs or \{ ids, total \}/,
   );
 });
 

@@ -17,9 +17,15 @@ export interface Lookup<Id extends RecordId> {
   read?: never;
 }
 
+export interface IdSnapshot<Id extends RecordId> {
+  readonly ids: readonly Id[];
+  /** Total records in the collection, not the page size. */
+  readonly total: number;
+}
+
 export interface List<Id extends RecordId> {
-  /** Use only for complete, unfiltered snapshots. */
-  readAll: () => Awaitable<readonly Id[]>;
+  /** Return every ID. Include the server total to catch incomplete reads. */
+  readAll: () => Awaitable<readonly Id[] | IdSnapshot<Id>>;
   lookup?: never;
   read?: never;
 }
@@ -37,10 +43,43 @@ export function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: strin
   return result;
 }
 
-export function presenceReader<Id extends RecordId>(check: Lookup<Id> | List<Id>, targets: readonly Id[]) {
+function snapshotIds<Id extends RecordId>(
+  snapshot: readonly Id[] | IdSnapshot<Id>,
+  source: string,
+): Set<Id> {
+  if (Array.isArray(snapshot)) return uniqueIds<Id>(snapshot, source);
+  if (!snapshot || typeof snapshot !== 'object' || !('ids' in snapshot)) {
+    throw new TypeError(`${source} must return an array of IDs or { ids, total }.`);
+  }
+  const { ids, total } = snapshot;
+  if (!Number.isSafeInteger(total) || total < 0) {
+    throw new TypeError(`${source} requires a nonnegative integer total.`);
+  }
+  const result = uniqueIds<Id>(ids, source);
+  if (result.size !== total) {
+    throw new TypeError(`Count mismatch in ${source}. Server total ${total}, received ${result.size}.`);
+  }
+  return result;
+}
+
+export function presenceReader<Id extends RecordId>(
+  check: Lookup<Id> | List<Id>,
+  targets: readonly Id[],
+) {
   const { lookup, readAll } = check;
   if (lookup === undefined && typeof readAll === 'function') {
-    return async (phase: string) => uniqueIds(await readAll(), 'readAll() ' + phase);
+    let expectsArray: boolean | undefined;
+    return async (phase: string) => {
+      const snapshot = await readAll();
+      const source = 'readAll() ' + phase;
+      const ids = snapshotIds(snapshot, source);
+      const isArray = Array.isArray(snapshot);
+      expectsArray ??= isArray;
+      if (expectsArray !== isArray) {
+        throw new TypeError(`${source} must use the same format as the initial read.`);
+      }
+      return ids;
+    };
   }
   if (typeof lookup !== 'function' || readAll !== undefined) {
     throw new TypeError('Provide either lookup(ids) or readAll().');

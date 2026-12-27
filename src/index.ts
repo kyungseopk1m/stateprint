@@ -10,7 +10,7 @@ import {
 } from './update.js';
 
 export { StateprintError } from './error.js';
-export type { Presence, RecordId } from './presence.js';
+export type { IdSnapshot, Presence, RecordId } from './presence.js';
 export type { CreationCheck, CreationReport } from './creation.js';
 export type { RemovalCheck, RemovalReport } from './removal.js';
 export type { UpdateCheck, UpdateReport } from './update.js';

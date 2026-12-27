@@ -3,6 +3,7 @@ import {
   type CreationCheck,
   type CreationReport,
   type RecordId,
+  type IdSnapshot,
   type RemovalCheck,
   type RemovalReport,
 } from 'stateprint';
@@ -106,6 +107,24 @@ function remove<Id extends RecordId>(input: RemovalCheck<Id>): Promise<RemovalRe
 function create<Id extends RecordId>(input: CreationCheck<Id>): Promise<CreationReport<Id>> {
   return stateprint.verify(input);
 }
+
+declare const listTags: () => Promise<IdSnapshot<number>>;
+const tagReport: Promise<CreationReport<number>> = stateprint.verify({
+  readAll: listTags,
+  action() {},
+  expect: { created: [10] },
+});
+stateprint.verify({
+  readAll: () => ({ ids: ['red', 'blue'] as const, total: 2 }),
+  action() {},
+  expect: { removed: ['blue'], retained: '*' },
+});
+// @ts-expect-error Counted lists must use the ID type returned by the reader.
+stateprint.verify({ readAll: listTags, action() {}, expect: { removed: ['10'] } });
+// @ts-expect-error A partial snapshot without a total cannot prove absence.
+stateprint.verify({ readAll: () => ({ ids: [1] }), action() {}, expect: { created: [2] } });
+// @ts-expect-error String counts are ambiguous.
+stateprint.verify({ readAll: () => ({ ids: [1], total: '1' }), action() {}, expect: { removed: [1] } });
 
 interface Profile {
   title: string;
