@@ -40,6 +40,30 @@ test('pass only the check from a fixture that carries metadata', async () => {
   assert.deepEqual(report.removed, [1]);
 });
 
+test('a class fixture can keep its methods and private state', async () => {
+  class Fixture {
+    caseId = 7;
+    #ids = [1];
+    get confirmAfterMs() { return 1; }
+    expect = { removed: [1] };
+    readAll() { return this.#ids; }
+    action() { this.#ids = []; }
+  }
+  const fixture = new Fixture();
+  const { caseId, ...check } = fixture;
+  await assert.rejects(stateprint.verify(check), /Provide an action function/);
+  assert.deepEqual(fixture.readAll(), [1]);
+  const report = await stateprint.verify({
+    readAll: () => fixture.readAll(),
+    action: () => fixture.action(),
+    expect: fixture.expect,
+    confirmAfterMs: fixture.confirmAfterMs,
+  });
+  assert.equal(report.firstMatchAttempt, 1);
+  assert.equal(report.attempts, 2);
+  assert.deepEqual(fixture.readAll(), []);
+});
+
 test('unknown check options are never read or included in diagnostics', async () => {
   const check = {
     readAll: () => [1],

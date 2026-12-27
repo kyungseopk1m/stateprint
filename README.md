@@ -13,6 +13,8 @@ npm install -D stateprint
 ```
 
 Requires Node.js 22 or later. Includes TypeScript types and has no runtime dependencies.
+For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
+when you also need to check what a write left untouched.
 
 ## Try it in Node
 
@@ -59,10 +61,14 @@ await stateprint.verify({
   name: 'Rename profile',
   async read() {
     const response = await page.request.get('/api/profile');
-    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
-    const profile: { name: string; city: string; error?: string } = await response.json();
-    if (profile.error != null) throw new Error('Read failed in the app');
-    return { name: profile.name, city: profile.city };
+    try {
+      if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+      const profile: { name: string; city: string; error?: string } = await response.json();
+      if (profile.error != null) throw new Error('Read failed in the app');
+      return { name: profile.name, city: profile.city };
+    } finally {
+      await response.dispose();
+    }
   },
   async action() {
     await page.getByRole('button', { name: 'Save' }).click();
@@ -89,6 +95,7 @@ If the name was already Sam, Stateprint skips the click and reports
 ## Learn more
 
 - [Try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground)
+- [Protect arrays and nested fields](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#compare-arrays-and-nested-fields) (unreleased)
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
 - [Catch an unexpected tag created by a removal](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#protect-a-tag-list) (unreleased)

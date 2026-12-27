@@ -183,7 +183,7 @@ async function checkExamples(cwd) {
   for (const [i, file] of files.entries()) {
     const url = pathToFileURL(file.replace(/\.mts$/, '.mjs'));
     // The query string creates a fresh module with a different server outcome.
-    const read = readme.includes(blocks[i][1]) ? ['read'] : ['read', 'dispose'];
+    const read = ['read', 'dispose'];
     async function check(query = '') {
       const { run, events } = await import(url + query);
       try {

@@ -32,6 +32,10 @@ means null in your API. An omitted key and a key containing `undefined`
 are different. The latter is invalid even with `'*'`. Every explicitly named
 field must exist on each read.
 
+If your API returns integers outside JavaScript's safe range, ask for
+strings on the wire. Once a JSON parser rounds a number, converting it to
+a string cannot recover the lost digits.
+
 The report lists field names in `matched`, `mismatched`, `alreadyMatched`
 and `changed`. Stateprint keeps field values out of the report.
 
@@ -365,6 +369,7 @@ go undetected. If a write has already run, Stateprint cannot undo it.
 | `NOT_CREATED` | All requested IDs are missing. |
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
 | `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
+| `COLLECTION_CHANGED` | A [membership check](#protect-a-tag-list) found added or missing IDs (unreleased). |
 
 ### Remove a tag from one of two records
 
@@ -445,15 +450,29 @@ contents of a tag under the same ID are invisible to this check.
 
 On `main`, `verify` checks the object's own string keys. An unknown option
 throws a `TypeError` before the first read or write. Version 0.2.0 silently
-ignores it. Check the spelling
-of `confirmAfterMs` and put `unchanged` or `retained` inside `expect`.
-If a fixture includes extra properties such as a test case ID, pass just
-the check options to `verify`. This also applies to class instances and
-objects built with spread syntax, where TypeScript can miss extra keys.
+ignores it. Check the spelling of `confirmAfterMs` and put `unchanged` or
+`retained` inside `expect`.
+
+Pass only the check options to `verify`. TypeScript can miss extra keys
+in variables, class instances and spreads. For a plain object with a test
+case ID, remove that ID first.
 
 ```ts
 const { caseId, ...check } = fixture;
 await stateprint.verify(check);
+```
+
+Object spread skips methods on a class prototype. If your fixture is a
+class instance, call its methods through the instance to preserve `this`.
+Forward any options you rely on, such as the confirmation delay here.
+
+```ts
+await stateprint.verify({
+  readAll: () => fixture.readAll(),
+  action: () => fixture.action(),
+  expect: fixture.expect,
+  confirmAfterMs: fixture.confirmAfterMs,
+});
 ```
 
 Version 0.2.0 treats `unchanged: undefined` as if you omitted the option.
