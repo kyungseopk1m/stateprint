@@ -2,6 +2,34 @@
 
 These examples run from a local checkout of [Stateprint](../README.md) on Node.js 22 or later.
 
+## Two tabs, one lost edit
+
+Run [the Playwright tests](./playwright/save.spec.mjs) against a local profile
+editor. The example starts its own HTTP server on a random loopback port.
+You don't need an app, an account or a database.
+
+```sh
+git clone https://github.com/kyungseopk1m/stateprint.git
+cd stateprint
+npm ci
+npx playwright install chromium --only-shell
+npm run demo:playwright
+```
+
+One tab changes the city from London to Paris. The other still shows London.
+It saves the name Sam and displays **Profile saved**. All four tests should
+pass. The first three reproduce the overwrite and the last one checks the fix.
+
+1. The toast appears and the name is correct, even though Paris is gone.
+2. A plain Playwright comparison against the previous record also catches the overwrite.
+3. Stateprint reports `UNEXPECTED_CHANGE` and names `city`. The report omits the field values.
+4. Sending only the edited name leaves Paris intact.
+
+Playwright can also retry just the read with [`expect.poll`](https://playwright.dev/docs/test-assertions#expectpoll).
+For a single value, that's often enough. Stateprint combines the before
+and after checks with read retries, distinguishes partial writes from
+complete failures and keeps field values out of its reports.
+
 ## Offline playground
 
 ```sh

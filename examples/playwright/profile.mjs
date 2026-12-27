@@ -1,0 +1,76 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
+function inputValue(value) {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+}
+
+function editor(profile) {
+  return `
+    <label>Name <input name="name" value="${inputValue(profile.name)}"></label>
+    <label>City <input name="city" value="${inputValue(profile.city)}"></label>
+    <button>Save</button>
+    <p role="status"></p>
+    <script>
+      document.querySelector('button').onclick = async () => {
+        const full = location.search === '?full';
+        const edits = {};
+        for (const input of document.querySelectorAll('input')) {
+          if (full || input.value !== input.defaultValue) edits[input.name] = input.value;
+        }
+        const response = await fetch('/profile', {
+          method: full ? 'PUT' : 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(edits),
+        });
+        await response.json();
+        if (response.ok) document.querySelector('p').textContent = 'Profile saved';
+      };
+    </script>`;
+}
+
+export async function startProfile(outcome = 'save') {
+  const profile = { name: 'Lee', city: 'London' };
+  const writes = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.url === '/' || req.url === '/?full') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end(editor(profile));
+    }
+    if (req.url !== '/profile') return res.writeHead(404).end();
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET') return res.end(JSON.stringify(profile));
+
+    if (req.method !== 'PUT' && req.method !== 'PATCH') return res.writeHead(405).end();
+    if (req.headers['content-type'] !== 'application/json') return res.writeHead(415).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    let edits;
+    try {
+      edits = JSON.parse(body);
+    } catch {
+      return res.writeHead(400).end();
+    }
+    if (!edits || typeof edits !== 'object' || Array.isArray(edits)) {
+      return res.writeHead(400).end();
+    }
+    for (const [key, value] of Object.entries(edits)) {
+      if (!Object.hasOwn(profile, key) || typeof value !== 'string') {
+        return res.writeHead(400).end();
+      }
+    }
+    writes.push({ ...edits });
+    if (outcome === 'reject') return res.end(JSON.stringify({ error: 'Invalid profile' }));
+    if (outcome === 'name only') delete edits.city;
+    Object.assign(profile, edits);
+    res.end(JSON.stringify({ ok: true }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    baseURL: 'http://127.0.0.1:' + server.address().port,
+    writes,
+    close: () => server.close(),
+  };
+}

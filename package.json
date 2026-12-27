@@ -17,6 +17,7 @@
     "test": "npm run build && tsc -p test/tsconfig.json && node --test test/*.test.mjs && publint --strict",
     "test:browser": "npm run build && node --test test/browser/*.test.mjs",
     "demo": "npm run build && node examples/playground/build.mjs",
+    "demo:playwright": "npm run build && playwright test -c examples/playwright --reporter=list --workers=1 --output=test-results/stateprint-demo",
     "demo:couchdb": "npm run build && node examples/couchdb.mjs",
     "prepack": "npm run build"
   },

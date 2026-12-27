@@ -1,59 +1,12 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { StateprintError, stateprint } from 'stateprint';
-
-function editor(profile) {
-  return `
-    <label>Name <input name="name" value="${profile.name}"></label>
-    <label>City <input name="city" value="${profile.city}"></label>
-    <button>Save</button>
-    <p role="status"></p>
-    <script>
-      document.querySelector('button').onclick = async () => {
-        const full = location.search === '?full';
-        const edits = {};
-        for (const input of document.querySelectorAll('input')) {
-          if (full || input.value !== input.defaultValue) edits[input.name] = input.value;
-        }
-        const response = await fetch('/profile', {
-          method: full ? 'PUT' : 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(edits),
-        });
-        await response.json();
-        if (response.ok) document.querySelector('p').textContent = 'Profile saved';
-      };
-    </script>`;
-}
+import { startProfile } from '../../examples/playwright/profile.mjs';
 
 async function openProfile(t, browser, outcome = 'save') {
-  const profile = { name: 'Lee', city: 'London' };
-  const writes = [];
-  const server = createServer(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (req.url === '/' || req.url === '/?full') {
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      return res.end(editor(profile));
-    }
-    if (req.url !== '/profile') return res.writeHead(404).end();
-    res.setHeader('Content-Type', 'application/json');
-    if (req.method === 'GET') return res.end(JSON.stringify(profile));
-
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const edits = JSON.parse(body);
-    writes.push(edits);
-    if (outcome === 'reject') return res.end(JSON.stringify({ error: 'Invalid profile' }));
-    Object.assign(profile, outcome === 'name only' ? { name: edits.name } : edits);
-    res.end(JSON.stringify({ ok: true }));
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => server.close());
-  const baseURL = 'http://127.0.0.1:' + server.address().port;
+  const { baseURL, writes, close } = await startProfile(outcome);
+  t.after(close);
   const context = await browser.newContext({ baseURL });
   context.setDefaultTimeout(5000);
   t.after(() => context.close());

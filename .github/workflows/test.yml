@@ -35,4 +35,6 @@ jobs:
       - if: matrix.node == 22 && runner.os == 'Linux'
         run: npx playwright install --with-deps --only-shell chromium
       - if: matrix.node == 22 && runner.os == 'Linux'
-        run: npm run test:browser
+        run: |
+          npm run test:browser
+          npm run demo:playwright

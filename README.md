@@ -4,13 +4,18 @@
 
 <h1 align="center">Stateprint</h1>
 
-Verify what your app actually saved, created or deleted in a Playwright test.
+Catch a save that overwrites another field, an import that loses rows,
+or a delete that only partly succeeds. Stateprint checks the data before
+and after one action in your Playwright test.
 
 ```sh
 npm install -D stateprint
 ```
 
 Requires Node.js 22 or later. Includes TypeScript types and has no runtime dependencies.
+
+[Run the two-tab Playwright example](https://github.com/kyungseopk1m/stateprint/tree/main/examples#two-tabs-one-lost-edit)
+or [try the offline playground](https://github.com/kyungseopk1m/stateprint/tree/main/examples#offline-playground).
 
 ## Check a save
 
@@ -54,6 +59,6 @@ just `city`. Leave out fields like `updatedAt` that change on every save.
 - [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
 - [Retry a slow write or check for a rollback](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
-- [Try the offline demo, SQLite or CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples)
+- [Reproduce a partial write in CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples#reproduce-a-partial-delete-in-couchdb)
 
 [Contributing](https://github.com/kyungseopk1m/stateprint/blob/main/CONTRIBUTING.md) · [Security](https://github.com/kyungseopk1m/stateprint/security/policy) · [MIT license](https://github.com/kyungseopk1m/stateprint/blob/main/LICENSE)

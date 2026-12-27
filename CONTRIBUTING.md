@@ -23,6 +23,7 @@ npm ci
 npm test
 npx playwright install chromium --only-shell
 npm run test:browser
+npm run demo:playwright
 ```
 
 - `npm test` builds the library, checks types, runs the unit tests and
@@ -31,6 +32,7 @@ npm run test:browser
   runs publint in strict mode.
 - `npm run test:browser` uses Chromium with local HTTP servers and an
   offline HTML file. The test data is disposable.
+- `npm run demo:playwright` runs the [two-tab example](examples/playwright/save.spec.mjs) with Playwright Test.
 - `npm run demo:couchdb` is optional. It starts its own local Docker
   container. Use it to compare the results with real CouchDB batch writes.
 
