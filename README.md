@@ -1,21 +1,40 @@
 # Stateprint
 
-Check what a save or delete actually changed in a Playwright test.
+Catch silent overwrites and partial deletes in Playwright tests.
+Written in TypeScript, with no runtime dependencies.
 
-Two tabs open the same profile. In one tab you change the city. In the other
-you edit the display name and click **Save**. The app says “Saved” and the new
-name looks right. The city just reverted.
+Two tabs open the same profile. One saves a new city. The other renames Lee
+to Sam and sends an old copy of the form. A test that checks the new name
+passes. Stateprint checks the other fields too when you set `unchanged: '*'`.
 
-Stateprint reads the record before the click and again after the app finishes.
-You tell it which fields should change and which ones should stay put.
+![The name matches, but Stateprint flags the city changing from Paris to London](docs/playground.png)
 
-[Run the CouchDB example](#reproduce-a-partial-delete-in-couchdb) or
-[try the package locally](#run-locally). Stateprint has no runtime dependencies.
+## Try it
+
+From a checkout with Node.js 22 or later, run these two commands.
+
+```sh
+npm ci
+npm run demo
+```
+
+Open the printed file URL. The [playground](examples/playground) runs the
+package against an in-memory profile. No browser download, server, or Docker
+setup is needed.
+
+1. Turn off **Check other fields**. The test passes despite the overwrite.
+2. Turn it back on. Stateprint identifies `city` as the field that changed.
+3. Choose **Name only** to see the fix, or **Lost write** to simulate a save
+   that never took effect.
+
+For a real backend, [reproduce a partial delete in CouchDB](#reproduce-a-partial-delete-in-couchdb).
+To use the local package in your tests, [install the archive](#run-locally).
 
 ## Check a save
 
 This example uses Playwright's `page` with a configured `baseURL`. The profile
-editor is open and the display name has already been edited.
+editor is open and the display name has already been edited. The profile
+endpoint returns a flat record with no automatically updated timestamps.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -32,7 +51,7 @@ await stateprint.verify({
     await page.getByRole('button', { name: 'Save' }).click();
     await page.getByText('Saved', { exact: true }).waitFor();
   },
-  expect: { saved: { name: 'Sam' }, unchanged: ['city'] },
+  expect: { saved: { name: 'Sam' }, unchanged: '*' },
 });
 ```
 
@@ -44,20 +63,30 @@ Expected to stay unchanged: ["city"]
 Matched: ["name"]
 ```
 
-Use a fresh server read for the same record each time. The baseline for
-`unchanged` is the value on the server just before the action. The form may
-already be stale. Other writers can also change a field during the check,
-so isolate your test data.
+### Which fields should stay the same?
 
-- Put at least one field in `saved`. Use strings, finite numbers, booleans,
-  or `null`. Project nested data to simple fields in `read`. For optional values,
-  use `nickname: row.nickname ?? null` if absence means null in your API.
-- A field cannot be both saved and unchanged. Missing fields invalidate the
-  check. Unlisted fields such as `updatedAt` are ignored.
-- The report lists field names in `matched`, `mismatched`, `alreadyMatched`
-  and `changed`. A saved field that already matched is protected too. If it
-  regresses, it appears in both `changed` and `mismatched`. Stateprint keeps
-  field values out of the report.
+- `unchanged: '*'` checks every other field returned by `read()`. It catches
+  values that changed, appeared or disappeared. Return a flat object and
+  leave out fields that change on every save, such as `updatedAt`. Only the
+  keys your reader returns are checked. For example, returning just
+  `{ name, city }` means a change to `email` will go undetected.
+- `unchanged: ['city']` protects just the fields you name. Use this if the
+  response includes unrelated fields or nested data.
+- Omit `unchanged` to check only `saved`. A saved field that already matched
+  still has to keep its value.
+
+Use a fresh read of the same record each time. The baseline is the server
+value just before the action. Isolate your test data because other writers
+can also change a field during the check.
+
+Put at least one field in `saved`. Use strings, finite numbers, booleans, or
+`null`. For optional values, use `nickname: row.nickname ?? null` if absence
+means null in your API. An omitted key and a key containing `undefined`
+are different. The latter is invalid even with `'*'`. Every explicitly named
+field must exist on each read.
+
+The report lists field names in `matched`, `mismatched`, `alreadyMatched`
+and `changed`. Stateprint keeps field values out of the report.
 
 ## Check a bulk delete
 
@@ -143,7 +172,8 @@ after those reads can go undetected.
 
 `verify` returns a report with `name` and `attempts` (reads after the action).
 On a mismatch it throws a `StateprintError` with a `report` and a `code`.
-Use synthetic IDs and labels since they appear in failure messages.
+Field names, record IDs and labels can appear in failure messages.
+Keep sensitive data out of them.
 Errors from your callbacks propagate unchanged.
 
 In TypeScript, narrow the report with `'changed' in error.report` for an
@@ -174,7 +204,7 @@ npm run test:browser
 
 `npm test` includes type checks and installs the packed archive in a temporary
 project to exercise both CommonJS and ESM. The [browser tests](test/browser)
-run against local HTTP servers and do not need Docker.
+use local HTTP servers or the offline demo file. They do not need Docker.
 
 To try Stateprint in another project, run `npm pack` here and install the
 archive there with `npm install -D /path/to/stateprint-0.1.0.tgz`.

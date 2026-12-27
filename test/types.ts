@@ -112,3 +112,41 @@ stateprint.verify({
   action() {},
   expect: { saved: { title: 'B' } },
 });
+
+stateprint.verify({
+  read() {
+    return { name: 'Lee', city: null, active: false };
+  },
+  action() {},
+  expect: { saved: { name: 'Sam' }, unchanged: '*' },
+});
+
+declare const projected: () => Promise<{ name: string; city?: string }>;
+stateprint.verify({
+  read: projected,
+  action() {},
+  expect: { saved: { name: 'Sam' }, unchanged: '*' },
+});
+
+// @ts-expect-error Wildcard checks require a flat record, including fields outside saved.
+stateprint.verify({
+  read: profile,
+  action() {},
+  expect: { saved: { title: 'New' }, unchanged: '*' },
+});
+// @ts-expect-error Inline read methods still control value types in wildcard checks.
+stateprint.verify({
+  async read() {
+    return { name: 'Lee', active: false };
+  },
+  action() {},
+  expect: { saved: { active: 'false' }, unchanged: '*' },
+});
+
+// Playwright's APIResponse.json() may return an untyped object.
+declare const json: () => Promise<any>;
+stateprint.verify({
+  read: json,
+  action() {},
+  expect: { saved: { name: 'Sam' }, unchanged: '*' },
+});

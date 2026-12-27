@@ -219,3 +219,114 @@ test('flags a previously correct value that regressed during a save', async () =
     );
   }
 });
+
+test("unchanged: '*' compares every other field in a flat snapshot", async () => {
+  const row = { name: 'Lee', city: null, count: 0, active: false, note: '' };
+  const report = await stateprint.verify({
+    read: () => row,
+    action() {
+      row.name = 'Sam';
+    },
+    expect: { saved: { name: 'Sam' }, unchanged: '*' },
+  });
+  assert.deepEqual(report.matched, ['name']);
+  assert.deepEqual(report.changed, []);
+});
+
+test('detects changed, removed and added fields without exposing their values', async () => {
+  const row = Object.assign(Object.create(null), {
+    name: 'Lee',
+    city: 'Paris',
+    count: 0,
+    active: false,
+  });
+  await assert.rejects(
+    stateprint.verify({
+      read: () => row,
+      action() {
+        row.name = 'Sam';
+        row.city = 'London';
+        delete row.count;
+        row.active = true;
+        row.__proto__ = null;
+        row['new field'] = '';
+      },
+      expect: { saved: { name: 'Sam', active: false }, unchanged: '*' },
+    }),
+    (error) => {
+      assert.equal(error.code, 'UNEXPECTED_CHANGE');
+      assert.deepEqual(error.report.changed, ['city', 'count', 'active', '__proto__', 'new field']);
+      assert.deepEqual(error.report.mismatched, ['active']);
+      assert.doesNotMatch(error.stack + JSON.stringify(error), /Lee|Sam|Paris|London/);
+      return true;
+    },
+  );
+});
+
+test('wildcard checks ignore inherited, hidden and symbol fields', async () => {
+  const record = Object.create({ inherited: {} });
+  const key = Symbol('internal');
+  Object.defineProperty(record, 'hidden', { value: {}, writable: true });
+  record.name = 'Lee';
+  const report = await stateprint.verify({
+    read: () => record,
+    action() {
+      record.name = 'Sam';
+      record[key] = {};
+      record.hidden = false;
+    },
+    expect: { saved: { name: 'Sam' }, unchanged: '*' },
+  });
+  assert.deepEqual(report.changed, []);
+});
+
+test('a key added only on the confirmation read still fails the check', async () => {
+  const rows = [{ n: 0 }, { n: 1 }, { n: 1, extra: null }];
+  await assert.rejects(
+    stateprint.verify({
+      read: () => rows.shift(),
+      action() {},
+      expect: { saved: { n: 1 }, unchanged: '*' },
+      confirmAfterMs: 1,
+    }),
+    (error) => {
+      assert.equal(error.code, 'UNEXPECTED_CHANGE');
+      assert.equal(error.report.firstMatchAttempt, 1);
+      assert.deepEqual(error.report.changed, ['extra']);
+      return true;
+    },
+  );
+});
+
+test('wildcard checks reject incomplete or non-scalar reads before and after the write', async () => {
+  for (const invalid of [
+    null,
+    [],
+    {},
+    Object.defineProperty({}, 'n', { value: 1 }),
+    { n: 1, extra: { token: 'private-token' } },
+    { n: 1, extra: [] },
+    { n: 1, extra: undefined },
+    { n: 1, extra: NaN },
+    { n: undefined },
+  ]) {
+    for (const failBefore of [true, false]) {
+      let writes = 0;
+      await assert.rejects(
+        stateprint.verify({
+          read: () => (failBefore || writes ? invalid : { n: 0 }),
+          action() {
+            writes++;
+          },
+          expect: { saved: { n: 1 }, unchanged: '*' },
+        }),
+        (error) => {
+          assert.ok(error instanceof TypeError);
+          assert.doesNotMatch(error.message, /private-token/);
+          return true;
+        },
+      );
+      assert.equal(writes, failBefore ? 0 : 1);
+    }
+  }
+});

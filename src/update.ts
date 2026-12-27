@@ -13,7 +13,7 @@ type Saved<Row> = {
 
 export interface UpdateInput extends CheckOptions {
   read: () => Awaitable<object>;
-  expect: { saved: object; unchanged?: readonly string[] };
+  expect: { saved: object; unchanged?: readonly string[] | '*' };
 }
 
 export interface UpdateCheck<Row extends object> extends UpdateInput {
@@ -21,8 +21,8 @@ export interface UpdateCheck<Row extends object> extends UpdateInput {
   read: () => Awaitable<Row>;
   expect: NoInfer<{
     saved: Saved<Row>;
-    /** Compare these fields to their values just before the action. */
-    unchanged?: readonly Field<Row>[];
+    /** Protect named fields, or use '*' to check all other fields of a flat record. */
+    unchanged?: readonly Field<Row>[] | (Required<Row>[keyof Row] extends FieldValue ? '*' : never);
   }>;
 }
 
@@ -44,13 +44,18 @@ function record(value: unknown, source: string): asserts value is Record<string,
   }
 }
 
-function snapshot(row: unknown, fields: string[], source: string) {
+function snapshot(row: unknown, fields: string[], source: string, all = false) {
   record(row, source);
   const values = new Map<string, FieldValue>();
   for (const key of fields) {
-    if (!Object.hasOwn(row, key)) {
+    const present = all
+      ? Object.prototype.propertyIsEnumerable.call(row, key)
+      : Object.hasOwn(row, key);
+    if (!present) {
       throw new TypeError(`${source} is missing field ${JSON.stringify(key)}.`);
     }
+  }
+  for (const key of all ? Object.keys(row) : fields) {
     const value = row[key];
     if (
       value !== null &&
@@ -77,8 +82,11 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   record(saved, 'expect.saved');
   const keys = Object.keys(saved);
   if (!keys.length) throw new TypeError('Provide at least one field in expect.saved.');
-  if (!Array.isArray(unchanged)) throw new TypeError('expect.unchanged must be an array.');
-  const keep = [...unchanged];
+  const all = unchanged === '*';
+  if (!all && !Array.isArray(unchanged)) {
+    throw new TypeError("expect.unchanged must be an array or '*'.");
+  }
+  const keep = all ? [] : [...unchanged];
   const fields = [...keys, ...keep];
   if (
     new Set(fields).size !== fields.length ||
@@ -87,18 +95,25 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
     throw new TypeError('Use distinct, non-blank field names across saved and unchanged.');
   }
   const wanted = snapshot(saved, keys, 'expect.saved');
-  const before = snapshot(await read(), fields, 'read() before the action');
+  const before = snapshot(await read(), fields, 'read() before the action', all);
   const alreadyMatched = keys.filter((key) => before.get(key) === wanted.get(key));
 
-  const protectedFields = [...keep, ...alreadyMatched];
+  const protectedFields = [...before.keys()].filter((key) => !wanted.has(key));
+  protectedFields.push(...alreadyMatched);
   function compare(after: Map<string, FieldValue>, attempts: number): UpdateReport {
+    const changed = protectedFields.filter((key) => after.get(key) !== before.get(key));
+    if (all) {
+      for (const key of after.keys()) {
+        if (!before.has(key)) changed.push(key);
+      }
+    }
     return {
       name: config.name,
       attempts,
       alreadyMatched,
       matched: keys.filter((key) => after.get(key) === wanted.get(key)),
       mismatched: keys.filter((key) => after.get(key) !== wanted.get(key)),
-      changed: protectedFields.filter((key) => after.get(key) !== before.get(key)),
+      changed,
     };
   }
 
@@ -107,7 +122,7 @@ export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   const report = await run(
     config,
     async (attempts) => {
-      const after = snapshot(await read(), fields, 'read() after the action');
+      const after = snapshot(await read(), fields, 'read() after the action', all);
       return compare(after, attempts);
     },
     matches,

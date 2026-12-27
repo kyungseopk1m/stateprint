@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tsc = fileURLToPath(import.meta.resolve('typescript/bin/tsc'));
@@ -47,7 +54,75 @@ async function main() {
 main();
 `;
 
-test('the installed tarball supports both CommonJS and ESM', (t) => {
+const pageDouble = `
+const fail = import.meta.url.endsWith('?fail');
+let clicked = false;
+let button = '';
+let notice = '';
+const page = {
+  request: {
+    async get(path: string) {
+      let body;
+      if (path === '/api/profile') {
+        button = 'Save';
+        notice = 'Saved';
+        body = { name: clicked ? 'Sam' : 'Lee', city: clicked && fail ? 'Oslo' : 'Paris' };
+      } else if (path === '/lookup?id=alpha&id=beta') {
+        button = 'Delete both documents';
+        notice = 'Documents deleted';
+        body = [{ id: 'alpha', present: !clicked }, { id: 'beta', present: !clicked || fail }];
+      } else throw new Error('Unexpected request: ' + path);
+      return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
+    },
+  },
+  getByRole(role: 'button', options: { name: string }) {
+    if (options.name !== button || clicked) throw new Error('Unexpected button click');
+    return { async click() { clicked = true; } };
+  },
+  getByText(text: string, options: { exact: boolean }) {
+    if (!clicked || text !== notice) throw new Error('Unexpected notice');
+    return { async waitFor() {} };
+  },
+};
+`;
+
+async function checkReadme(cwd) {
+  const readme = readFileSync(join(cwd, 'node_modules/stateprint/README.md'), 'utf8').replaceAll(
+    '\r\n',
+    '\n',
+  );
+  const blocks = [...readme.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].filter(([, code]) =>
+    /^import .* from ['"]stateprint['"]/.test(code),
+  );
+  const codes = new Set(['UNEXPECTED_CHANGE', 'PARTIAL_REMOVAL']);
+  assert.equal(blocks.length, codes.size);
+  const files = blocks.map(([, code], i) => {
+    const file = join(cwd, `example-${i}.mts`);
+    writeFileSync(file, pageDouble + code);
+    return file;
+  });
+  execFileSync(
+    process.execPath,
+    [tsc, '--strict', '--target', 'ES2022', '--module', 'NodeNext', ...files],
+    { cwd, stdio: 'inherit' },
+  );
+  for (const file of files) {
+    const url = pathToFileURL(file.replace(/\.mts$/, '.mjs'));
+    // The query string creates a fresh module with a different server outcome.
+    await import(url);
+    await assert.rejects(import(url + '?fail'), (error) => {
+      assert.ok(codes.delete(error.code), `Unexpected error: ${error}`);
+      assert.equal(error.code, 'changed' in error.report ? 'UNEXPECTED_CHANGE' : 'PARTIAL_REMOVAL');
+      assert.ok(
+        readme.includes('```text\n' + error + '\n```'),
+        `README output differs from ${error}`,
+      );
+      return true;
+    });
+  }
+}
+
+test('the installed tarball supports both CommonJS and ESM', async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'stateprint-consumer-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
 
@@ -78,4 +153,5 @@ test('the installed tarball supports both CommonJS and ESM', (t) => {
   for (const ext of ['cjs', 'mjs']) {
     execFileSync(process.execPath, ['--unhandled-rejections=strict', 'consumer.' + ext], options);
   }
+  await t.test('README examples match the installed package', () => checkReadme(cwd));
 });
