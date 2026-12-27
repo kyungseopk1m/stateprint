@@ -12,18 +12,19 @@ the assertion tells you which ones.
 ## Example
 
 Suppose your test has already selected `alpha` and `beta`. The test page has a
-Playwright `baseURL` and `GET /docs` returns the full list of documents.
+Playwright `baseURL`. The lookup endpoint returns a row for each requested ID,
+including absent documents (for example, `{ "id": "alpha", "present": false }`).
 
 ```ts
 import { stateprint } from 'stateprint';
 
 await stateprint.verify({
   name: 'Delete selected documents',
-  async read() {
-    const response = await page.request.get('/docs');
-    if (!response.ok()) throw new Error(`GET /docs failed (${response.status()})`);
-    const docs: { id: string }[] = await response.json();
-    return docs.map(doc => doc.id);
+  async lookup(ids) {
+    const query = new URLSearchParams(ids.map(id => ['id', id]));
+    const response = await page.request.get('/lookup?' + query);
+    if (!response.ok()) throw new Error(`Lookup failed (${response.status()})`);
+    return response.json();
   },
   async action() {
     await page.getByRole('button', { name: 'Delete both documents' }).click();
@@ -44,8 +45,8 @@ Removed: ["alpha"]
 
 ## What gets checked
 
-- Every selected ID must exist before the action. A missing ID skips the
-  action and raises `MISSING_BEFORE`.
+- Every selected ID must exist before the action. An explicit `present: false`
+  skips the action and raises `MISSING_BEFORE`.
 - The action runs once. Wait for the app's completion signal inside it.
 - One fresh read must show all selected IDs gone at the same time. If some
   remain, the error code is `PARTIAL_REMOVAL`. If all remain, it's `NOT_REMOVED`.
@@ -59,8 +60,11 @@ For eventually consistent reads, set `timeoutMs` to retry a mismatch. The
 default is one read after the action. `intervalMs` defaults to 100. Set request
 timeouts in the callbacks themselves. Stateprint won't cancel a pending request.
 
-Use a fresh query that covers every selected ID. A filtered page, a stale cache,
-or an error converted to an empty list can produce a false pass. IDs must be
+Use a fresh query. A missing row, a duplicate, an unexpected ID, or an invalid
+`present` flag causes a `TypeError`. If your API returns a complete list of
+IDs, you can use `readAll: () => fetchAllIds()` instead of `lookup`. A partial
+page, a stale cache, or an error converted to an empty list can make a
+`readAll` check pass incorrectly. IDs must be
 unique nonblank strings or safe integers. The number `1` and the string `"1"`
 are distinct. Changes to unselected records are ignored.
 

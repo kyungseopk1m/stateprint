@@ -9,7 +9,7 @@ test('takes a snapshot before the action and reports only selected IDs', async (
   const ids = ['a', 'c', 'b'];
   const report = await stateprint.verify({
     name: 'Clear queue',
-    async read() {
+    async readAll() {
       calls.push('read');
       return ids;
     },
@@ -32,7 +32,7 @@ test('never clicks if any target was already absent', async () => {
   let actions = 0;
   await assert.rejects(
     stateprint.verify({
-      read: () => ['a'],
+      readAll: () => ['a'],
       action: () => {
         actions++;
       },
@@ -55,7 +55,7 @@ test('a successful action with no change fails without retrying by default', asy
   let reads = 0;
   await assert.rejects(
     stateprint.verify({
-      read: () => {
+      readAll: () => {
         reads++;
         return ['a', 'b'];
       },
@@ -71,7 +71,7 @@ test('a partial delete names the survivors without logging unrelated data', asyn
   const ids = ['a', 'b', 'private-record'];
   await assert.rejects(
     stateprint.verify({
-      read: () => ids,
+      readAll: () => ids,
       action: () => {
         ids.shift();
       },
@@ -91,7 +91,7 @@ test('the selection is independent of a mutable read result', async () => {
   const ids = [0, '0'];
   await assert.rejects(
     stateprint.verify({
-      read: () => ids,
+      readAll: () => ids,
       action: () => {
         ids.shift();
       },
@@ -109,7 +109,7 @@ test('polls the read side until all targets disappear in one snapshot', async ()
   let actions = 0;
   const states = [['a', 'b'], ['a'], ['b'], []];
   const result = await stateprint.verify({
-    read: () => states.shift(),
+    readAll: () => states.shift(),
     action: () => {
       actions++;
     },
@@ -125,7 +125,7 @@ test('the last observation determines the timeout report', async () => {
   let reads = 0;
   await assert.rejects(
     stateprint.verify({
-      read: () => (++reads < 3 ? ['a', 'b'] : ['a']),
+      readAll: () => (++reads < 3 ? ['a', 'b'] : ['a']),
       action: () => {},
       expect: selected,
       timeoutMs: 40,
@@ -150,7 +150,7 @@ test('propagates callback errors unchanged at every stage', async () => {
     };
     await assert.rejects(
       stateprint.verify({
-        read: step,
+        readAll: step,
         action: step,
         expect: selected,
         timeoutMs: 500,
@@ -164,7 +164,7 @@ test('propagates callback errors unchanged at every stage', async () => {
 test('rejects ambiguous inputs before dispatching a write', async () => {
   let actions = 0;
   const check = {
-    read: () => ['a', 'b'],
+    readAll: () => ['a', 'b'],
     action: () => {
       actions++;
     },
@@ -173,7 +173,7 @@ test('rejects ambiguous inputs before dispatching a write', async () => {
   for (const removed of [[], null, ['a', 'a'], [NaN], [1.1], [null], [' '], [{}], [2 ** 53]]) {
     await assert.rejects(stateprint.verify({ ...check, expect: { removed } }), TypeError);
   }
-  for (const opts of [{ action: null }, { read: [] }, { name: '  ' }]) {
+  for (const opts of [{ action: null }, { readAll: [] }, { name: '  ' }]) {
     await assert.rejects(stateprint.verify({ ...check, ...opts }), TypeError);
   }
   for (const opts of [
@@ -185,7 +185,7 @@ test('rejects ambiguous inputs before dispatching a write', async () => {
   ]) {
     await assert.rejects(stateprint.verify({ ...check, ...opts }), RangeError);
   }
-  await assert.rejects(stateprint.verify({ ...check, read: () => ['a', 'b', 'b'] }), TypeError);
+  await assert.rejects(stateprint.verify({ ...check, readAll: () => ['a', 'b', 'b'] }), TypeError);
   assert.equal(actions, 0);
 });
 
@@ -193,10 +193,89 @@ test('malformed reads are not evidence that the records disappeared', async () =
   const values = [['a', 'b'], { error: 'offline' }];
   await assert.rejects(
     stateprint.verify({
-      read: () => values.shift(),
+      readAll: () => values.shift(),
       action: () => {},
       expect: selected,
     }),
-    /read\(\) after the action/,
+    /readAll\(\) after the action/,
+  );
+});
+
+test('lookup matches by ID and requires explicit absence for every target', async () => {
+  const ids = ['a', 'b'];
+  let reads = 0;
+  const report = await stateprint.verify({
+    expect: { removed: ids },
+    lookup: async (targets) => {
+      assert.ok(Object.isFrozen(targets));
+      assert.deepEqual(targets, ['a', 'b']);
+      const present = ++reads < 3;
+      return [
+        { id: 'b', present },
+        { id: 'a', present: reads === 1 },
+      ];
+    },
+    action() {
+      ids.length = 0;
+    },
+    timeoutMs: 1000,
+    intervalMs: 1,
+  });
+  assert.deepEqual(report.removed, ['a', 'b']);
+  assert.equal(report.attempts, 2);
+});
+
+test('a missing lookup result cannot stand in for a deleted record', async () => {
+  const ok = [
+    { id: 'a', present: true },
+    { id: 'b', present: true },
+  ];
+  for (const bad of [
+    undefined,
+    {},
+    [],
+    [ok[0]],
+    [ok[1], ok[1]],
+    [null, ok[1]],
+    [ok[0], { id: 'b', present: 0 }],
+    [...ok, { id: 'c', present: true }],
+    [ok[0], { id: 'other', present: false }],
+  ]) {
+    for (const failBefore of [true, false]) {
+      let calls = 0;
+      await assert.rejects(
+        stateprint.verify({
+          lookup: () => (failBefore || calls ? bad : ok),
+          expect: selected,
+          action() {
+            calls++;
+          },
+          timeoutMs: 2000,
+        }),
+        TypeError,
+      );
+      assert.equal(calls, failBefore ? 0 : 1);
+    }
+  }
+});
+
+test('rejects ambiguous readers and the old implicit list before doing any work', async () => {
+  const unexpected = () => assert.fail('must not run');
+  for (const readers of [{ lookup: unexpected, readAll: unexpected }, { read: unexpected }]) {
+    await assert.rejects(
+      stateprint.verify({ ...readers, expect: selected, action: unexpected }),
+      TypeError,
+    );
+  }
+});
+
+test('explicit absence skips the write and identifies the missing target', async () => {
+  await assert.rejects(
+    stateprint.verify({
+      lookup: (ids) => ids.map((id) => ({ id, present: id !== 'b' })),
+      action: () => assert.fail('already absent'),
+      expect: selected,
+    }),
+    { code: 'MISSING_BEFORE', missingBefore: ['b'] },
   );
 });

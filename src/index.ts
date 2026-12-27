@@ -1,18 +1,30 @@
+import { options, run, type Awaitable, type CheckOptions } from './check.js';
+
 export type RecordId = string | number;
 
-export interface RemovalCheck<Id extends RecordId> {
-  /** Shown in failure messages. */
-  name?: string;
-  /** Fetch a fresh, complete set of IDs. Throw if the read fails. */
-  read: () => readonly Id[] | Promise<readonly Id[]>;
-  /** Run the write and wait for the app to report its outcome. Called at most once. */
-  action: () => void | Promise<unknown>;
-  expect: { removed: readonly NoInfer<Id>[] };
-  /** How long to retry mismatches after the action. Defaults to a single read. */
-  timeoutMs?: number;
-  /** Milliseconds between reads. Defaults to 100. */
-  intervalMs?: number;
+export interface Presence<Id extends RecordId> {
+  id: Id;
+  present: boolean;
 }
+
+// A server can return string IDs even when the selection is a tuple of string literals.
+type LookupId<Id extends RecordId> = Id extends string ? string : number;
+
+export type RemovalCheck<Id extends RecordId> = CheckOptions &
+  (
+    | {
+        /** Return one explicit presence result for each requested ID. */
+        lookup: (ids: readonly Id[]) => Awaitable<readonly Presence<LookupId<Id>>[]>;
+        readAll?: never;
+        expect: { removed: readonly Id[] };
+      }
+    | {
+        /** Use only for complete, unfiltered snapshots. */
+        readAll: () => Awaitable<readonly Id[]>;
+        lookup?: never;
+        expect: { removed: readonly NoInfer<Id>[] };
+      }
+  );
 
 export interface RemovalReport<Id extends RecordId = RecordId> {
   readonly name: string;
@@ -61,51 +73,68 @@ function uniqueIds<Id extends RecordId>(ids: readonly Id[], source: string): Set
   return result;
 }
 
-async function verify<Id extends RecordId>(check: RemovalCheck<Id>): Promise<RemovalReport<Id>> {
-  const { name = 'Delete records', read, action, expect, timeoutMs = 0, intervalMs = 100 } = check;
-  if (typeof read !== 'function' || typeof action !== 'function') {
-    throw new TypeError('Provide read and action functions.');
+function removalReader<Id extends RecordId>(check: RemovalCheck<Id>, targets: readonly Id[]) {
+  const { lookup, readAll } = check;
+  if (lookup === undefined && typeof readAll === 'function') {
+    return async (phase: string) => uniqueIds(await readAll(), 'readAll() ' + phase);
   }
-  if (typeof name !== 'string' || !name.trim()) throw new TypeError('Provide a non-blank name.');
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
-    throw new RangeError('timeoutMs must be an integer from 0 to 2147483647.');
-  }
-  if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0 || intervalMs > 2_147_483_647) {
-    throw new RangeError('intervalMs must be an integer from 1 to 2147483647.');
+  if (typeof lookup !== 'function' || readAll !== undefined) {
+    throw new TypeError('Provide lookup(ids) or readAll() for a deletion.');
   }
 
-  // Capture the selection before any callback can mutate its backing array.
-  const targets = [...uniqueIds<Id>(expect?.removed, 'expect.removed')];
+  const requested = new Set(targets);
+  return async (phase: string) => {
+    const rows = await lookup(targets);
+    const seen = new Set<Id>();
+    const present = new Set<Id>();
+    if (!Array.isArray(rows)) throw new TypeError('lookup() must return an array.');
+    for (const row of rows) {
+      const { id, present: exists } = row ?? {};
+      if (!requested.has(id) || seen.has(id) || typeof exists !== 'boolean') {
+        throw new TypeError(`lookup() ${phase} must return one { id, present } per requested ID.`);
+      }
+      seen.add(id);
+      if (exists) present.add(id);
+    }
+    if (seen.size !== requested.size) {
+      throw new TypeError(
+        `Incomplete lookup() ${phase}. Expected ${requested.size} IDs, got ${seen.size}.`,
+      );
+    }
+    return present;
+  };
+}
+
+async function verify<Id extends RecordId>(check: RemovalCheck<Id>): Promise<RemovalReport<Id>> {
+  const config = options(check, 'Delete records');
+  const { name } = config;
+  const targets = Object.freeze([...uniqueIds<Id>(check.expect?.removed, 'expect.removed')]);
   if (!targets.length) throw new TypeError('Select at least one ID to remove.');
-  const before = uniqueIds(await read(), 'read() before the action');
+  const read = removalReader(check, targets);
+  const before = await read('before the action');
   const missing = targets.filter((id) => !before.has(id));
   if (missing.length) {
     throw new StateprintError(
-      {
-        name,
-        attempts: 0,
-        removed: [],
-        remaining: targets.filter((id) => before.has(id)),
-      },
+      { name, attempts: 0, removed: [], remaining: targets.filter((id) => before.has(id)) },
       missing,
     );
   }
 
-  await action();
-  const deadline = performance.now() + timeoutMs;
-  for (let attempts = 1; ; attempts++) {
-    const after = uniqueIds(await read(), 'read() after the action');
-    const report = {
-      name,
-      attempts,
-      removed: targets.filter((id) => !after.has(id)),
-      remaining: targets.filter((id) => after.has(id)),
-    };
-    if (!report.remaining.length) return report;
-    const left = deadline - performance.now();
-    if (left <= 0) throw new StateprintError(report);
-    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(intervalMs, left)));
-  }
+  const report = await run(
+    config,
+    async (attempts) => {
+      const after = await read('after the action');
+      return {
+        name,
+        attempts,
+        removed: targets.filter((id) => !after.has(id)),
+        remaining: targets.filter((id) => after.has(id)),
+      };
+    },
+    (snapshot) => snapshot.remaining.length === 0,
+  );
+  if (report.remaining.length) throw new StateprintError(report);
+  return report;
 }
 
 export const stateprint = { verify };

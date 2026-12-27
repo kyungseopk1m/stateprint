@@ -34,6 +34,11 @@ function documents() {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(Array.from(revisions, ([id, rev]) => ({ id, rev }))));
     }
+    if (req.url.startsWith('/lookup?') && req.method === 'GET') {
+      const ids = new URL(req.url, 'http://localhost').searchParams.getAll('id');
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(ids.map((id) => ({ id, present: revisions.has(id) }))));
+    }
     if (req.url === '/delete' && req.method === 'POST') {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -79,10 +84,11 @@ test('bulk delete returns HTTP 201 and shows the same toast in all three cases',
 
       const result = stateprint.verify({
         name: 'Delete selected documents',
-        async read() {
-          const response = await page.request.get('/docs');
+        async lookup(ids) {
+          const query = new URLSearchParams(ids.map((id) => ['id', id]));
+          const response = await page.request.get('/lookup?' + query);
           assert.equal(response.status(), 200);
-          return (await response.json()).map((doc) => doc.id);
+          return response.json();
         },
         async action() {
           const [response] = await Promise.all([
