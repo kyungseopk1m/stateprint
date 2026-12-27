@@ -4,7 +4,7 @@
 
 <h1 align="center">Stateprint</h1>
 
-Verify what your app actually saved or deleted in a Playwright test.
+Verify what your app actually saved, created or deleted in a Playwright test.
 
 ```sh
 npm install -D stateprint
@@ -51,9 +51,9 @@ just `city`. Leave out fields like `updatedAt` that change on every save.
 
 ## Learn more
 
+- [Check a batch import](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-batch-import)
 - [Check a bulk delete](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#check-a-bulk-delete)
 - [Retry a slow write or check for a rollback](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#timing-and-failures)
 - [Try the offline demo, SQLite or CouchDB](https://github.com/kyungseopk1m/stateprint/tree/main/examples)
-- [Preview the unreleased collection checks](https://github.com/kyungseopk1m/stateprint/blob/main/docs/guide.md#collection-checks-on-main)
 
 [Contributing](https://github.com/kyungseopk1m/stateprint/blob/main/CONTRIBUTING.md) · [Security](https://github.com/kyungseopk1m/stateprint/security/policy) · [MIT license](https://github.com/kyungseopk1m/stateprint/blob/main/LICENSE)

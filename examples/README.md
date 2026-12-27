@@ -59,7 +59,7 @@ npx playwright install chromium --only-shell
 npm run demo:couchdb
 ```
 
-Both requests return HTTP 201. In the second run Fauxton displays both a
+Both deletions return HTTP 201. In the second run Fauxton displays both a
 success message and a failure notice.
 
 ```text
@@ -67,9 +67,11 @@ fresh · HTTP 201 · Successfully deleted your docs
 Stateprint · PASS · Still present: []
 stale · HTTP 201 · Successfully deleted your docs / Failed to delete: alpha
 Stateprint · PARTIAL_REMOVAL · Still present: ["alpha"]
+Import · HTTP 201 · PASS
+Import · HTTP 201 · PARTIAL_CREATION · Still missing: ["four"]
 ```
 
 The example checks the result against a full database read and removes the
 container on exit. It never connects to an existing CouchDB instance.
-On main it also runs two imports against a CouchDB validation rule. Both
+It also runs two imports against a CouchDB validation rule. Both
 return HTTP 201. One omits a required title and produces `PARTIAL_CREATION`.

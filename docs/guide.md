@@ -92,9 +92,9 @@ Field names, record IDs and labels can appear in failure messages.
 Keep sensitive data out of them.
 Errors from your callbacks propagate unchanged.
 
-In TypeScript, narrow the report with `'changed' in error.report` for an
-update or `'remaining' in error.report` for a deletion after checking
-`error instanceof StateprintError`.
+In TypeScript, check `error instanceof StateprintError` first. Then use
+`'changed' in error.report` for an update, `'created' in error.report` for
+an import or `'remaining' in error.report` for a deletion.
 
 | Code | What happened |
 | --- | --- |
@@ -106,11 +106,10 @@ update or `'remaining' in error.report` for a deletion after checking
 | `NOT_REMOVED` | All selected records remain. |
 | `PARTIAL_REMOVAL` | Some selected records remain. |
 
-## Collection checks on main
+## Collection checks
 
-**Unreleased.** The following checks are available in the repository.
-They are not in `stateprint@0.1.0`. To try them locally, run `npm ci` and
-`npm pack` in a checkout, then install the resulting archive in your test project.
+Since 0.2.0, you can check which records an import created, protect existing
+IDs during imports and deletions, and compare a list with the server's total.
 
 ### Check a batch import
 
@@ -223,7 +222,7 @@ go undetected. If a write has already run, Stateprint cannot undo it.
 | `PARTIAL_CREATION` | Some IDs appeared. See `report.created` and `report.missing`. |
 | `UNEXPECTED_REMOVAL` | Protected IDs disappeared during an import or deletion. |
 
-### TypeScript migration notes
+### Upgrading from 0.1.0
 
 If you call `readAll` through a `RemovalCheck` type, its result can now be an
 array or an `IdSnapshot`. Use `'ids' in result` to narrow the object form.
