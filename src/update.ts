@@ -5,15 +5,22 @@ import { jsonKey } from './json.js';
 export type FieldValue = string | number | boolean | null;
 export type JsonValue = FieldValue | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
-// Check union members separately. A wider object could otherwise hide a Date
-// behind a compatible sibling whose only property is an ID.
-type NonJson<T, Seen = never> =
+// Check an array-valued property and its items in the same step.
+type ItemOf<T> = T extends readonly (infer Item)[] ? Item : T;
+
+// Check each union member. A child can fit its parent's type and still add
+// a Date, so assignability cannot tell us when to stop. Bound the depth
+// for recursive interfaces and let jsonKey validate the actual values.
+type NonJson<T, Depth extends unknown[] = []> =
   0 extends (1 & T) ? never : // Untyped API responses are validated at runtime.
-  T extends JsonValue ? never :
+  T extends FieldValue ? never :
   T extends (...args: never[]) => unknown ? T :
-  T extends Seen ? never :
-  T extends readonly (infer Item)[] ? NonJson<Item, Seen | T> :
-  T extends object ? NonJson<Required<T>[keyof T], Seen | T> :
+  Depth['length'] extends 16 ? never :
+  T extends readonly (infer Item)[] ? NonJson<Item, [...Depth, 0]> :
+  // Check properties before combining their results so any[] cannot hide a sibling.
+  T extends object ? {
+    [K in keyof T]-?: NonJson<ItemOf<Required<T>[K]>, [...Depth, 0]>;
+  }[keyof T] :
   T;
 
 type Comparable<T, Json extends boolean> = Json extends true

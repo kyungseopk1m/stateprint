@@ -186,6 +186,30 @@ test('the default scalar check still rejects arrays, and invalid modes skip the 
   }
 });
 
+test('JSON validation continues beyond the compile-time recursion limit', async () => {
+  function nested(value) {
+    for (let i = 0; i < 20; i++) value = { next: value };
+    return value;
+  }
+  let writes = 0;
+  const check = {
+    compare: 'json',
+    action() { writes++; },
+    expect: { saved: { title: 'New' }, unchanged: '*' },
+  };
+  await assert.rejects(stateprint.verify({
+    ...check,
+    read: () => ({ title: 'Old', data: nested(new Date()) }),
+  }), { name: 'TypeError', message: /field "data" must be a JSON value/ });
+  assert.equal(writes, 0);
+  const report = await stateprint.verify({
+    ...check,
+    read: () => ({ title: writes ? 'New' : 'Old', data: nested('today') }),
+  });
+  assert.equal(writes, 1);
+  assert.deepEqual(report.changed, []);
+});
+
 test('a confirmation read checks protected JSON fields again', async () => {
   const snapshots = [
     { n: 0, tags: [] },

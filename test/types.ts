@@ -382,3 +382,58 @@ stateprint.verify({ read: people, compare: 'json', action() {}, expect: { saved:
 interface Folder { title: string; children: Folder[] }
 declare const folders: () => { title: string; data: Folder };
 stateprint.verify({ read: folders, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Topic { id: number; owner?: Reviewer }
+declare const topic: () => { title: string; data: Topic };
+const reviewed = { id: 1, owner: { id: 2, since: new Date() } };
+// @ts-expect-error A reviewer also fits Topic but contains a Date.
+stateprint.verify({ read: topic, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+// @ts-expect-error Explicitly selecting the topic must check its owner too.
+stateprint.verify({ read: topic, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: ['data'] } });
+// @ts-expect-error The same restriction applies to the expected value.
+stateprint.verify({ read: topic, compare: 'json', action() {}, expect: { saved: { data: reviewed } } });
+stateprint.verify({ read: topic, compare: 'json', action() {}, expect: { saved: { title: 'New' } } });
+
+declare const rawItems: () => { title: string; data: { items: any[]; since: Date } };
+// @ts-expect-error An untyped array cannot hide an unsupported sibling.
+stateprint.verify({ read: rawItems, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+declare const rawMeta: () => { title: string; data: { meta: any; since: Date } };
+// @ts-expect-error An untyped property cannot hide an unsupported sibling either.
+stateprint.verify({ read: rawMeta, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+declare const apiItems: () => { title: string; data: { items: any[]; since: string } };
+stateprint.verify({ read: apiItems, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Section { name: string; next?: Subsection }
+interface Subsection { name: string; next?: Entry }
+interface Entry { name: string; next?: Section; edited?: Date }
+declare const section: () => { title: string; data: Section };
+// @ts-expect-error Mutually assignable shapes can differ further down the chain.
+stateprint.verify({ read: section, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Author { name: string; books: Book[] }
+interface Book { title: string; authors: Author[] }
+declare const book: () => Book;
+stateprint.verify({ read: book, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Employee { id: number; manager: Manager | null }
+interface Manager extends Employee { since: Date }
+declare const employee: () => { title: string; person: Employee };
+// @ts-expect-error A recursive subtype can introduce a non-JSON field.
+stateprint.verify({ read: employee, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Staff { id: number; manager: Lead | null }
+interface Lead extends Staff { since: string }
+declare const staff: () => { title: string; person: Staff };
+stateprint.verify({ read: staff, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+interface Step<Data extends object> { data: Data; next?: Step<Data & { prev: Data }> }
+declare const steps: () => { title: string; data: Step<{ label: string }> };
+stateprint.verify({ read: steps, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+type NestedDate<N extends number, Path extends unknown[] = []> =
+  Path['length'] extends N ? Date : { next: NestedDate<N, [...Path, 0]> };
+declare const withinLimit: () => { title: string; data: NestedDate<15> };
+declare const beyondLimit: () => { title: string; data: NestedDate<16> };
+// @ts-expect-error The final level checked at compile time still contains a Date.
+stateprint.verify({ read: withinLimit, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+stateprint.verify({ read: beyondLimit, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });

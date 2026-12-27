@@ -82,6 +82,9 @@ top-level field names.
 
 Use plain JSON data. Values such as dates must be converted explicitly.
 Stateprint rejects cycles, sparse arrays and nested `undefined` values.
+To support recursive interfaces, the type check stops after 16 levels.
+The field itself counts as level one. An array inside an object property
+shares a level with its items. Stateprint validates deeper values at runtime.
 Without this option, compared fields must still be scalar.
 
 ## Check a bulk delete
