@@ -432,6 +432,11 @@ const { caseId, ...check } = fixture;
 await stateprint.verify(check);
 ```
 
+Version 0.2.0 treats `unchanged: undefined` as if you omitted the option.
+On `main`, this throws a `TypeError` before the first read, just like
+`retained: undefined`. If your field list comes from a fixture, check that
+it loaded. To check only the saved fields, omit `unchanged` or pass `[]`.
+
 The new `MembershipReport` widens `StateprintError.report`. If a final
 `else` used to mean deletion, check `'remaining' in error.report` explicitly.
 Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.

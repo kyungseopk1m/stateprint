@@ -117,19 +117,20 @@ function snapshot(row: unknown, fields: string[], source: string, json: boolean,
 
 export async function verifyUpdate(check: UpdateInput): Promise<UpdateReport> {
   const config = options(check, 'Save changes');
-  const {
-    read,
-    expect: { saved, unchanged = [] },
-  } = check;
+  const { read, expect } = check;
+  const { saved, unchanged } = expect;
   if (typeof read !== 'function') throw new TypeError('Provide a read function.');
   record(saved, 'expect.saved');
   const keys = Object.keys(saved);
   if (!keys.length) throw new TypeError('Provide at least one field in expect.saved.');
   const all = unchanged === '*';
-  if (!all && !Array.isArray(unchanged)) {
+  if (unchanged === undefined && Object.hasOwn(expect, 'unchanged')) {
+    throw new TypeError("Provide fields or '*' for expect.unchanged, or omit it.");
+  }
+  if (unchanged !== undefined && !all && !Array.isArray(unchanged)) {
     throw new TypeError("expect.unchanged must be an array or '*'.");
   }
-  const keep = all ? [] : [...unchanged];
+  const keep = all || unchanged === undefined ? [] : [...unchanged];
   const fields = [...keys, ...keep];
   if (
     new Set(fields).size !== fields.length ||

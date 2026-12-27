@@ -74,6 +74,35 @@ test('skips a write if the entire expectation was already satisfied', async () =
   );
 });
 
+test('an undefined field guard stops the check before it reads or writes', async () => {
+  for (const options of [{}, { compare: 'json' }]) {
+    const calls = [];
+    const check = {
+      ...options,
+      read() { calls.push('read'); return { name: 'Lee', city: 'Paris' }; },
+      action() { calls.push('write'); },
+      expect: { saved: { name: 'Sam' }, unchanged: undefined },
+    };
+    await assert.rejects(stateprint.verify(check), {
+      name: 'TypeError', message: /expect\.unchanged/,
+    });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('omitting unchanged or passing an empty array protects no other fields', async () => {
+  for (const guard of [{}, { unchanged: [] }]) {
+    let row = { name: 'Lee', city: 'Paris' };
+    const report = await stateprint.verify({
+      read: () => row,
+      action() { row = { name: 'Sam', city: 'London' }; },
+      expect: { saved: { name: 'Sam' }, ...guard },
+    });
+    assert.deepEqual(report.matched, ['name']);
+    assert.deepEqual(report.changed, []);
+  }
+});
+
 test('compares against the latest server record even when the form is stale', async () => {
   const stale = { title: 'old', city: 'London' };
   const record = { ...stale, city: 'Paris' };
