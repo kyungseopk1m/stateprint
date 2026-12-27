@@ -78,11 +78,22 @@ node examples/sqlite.mjs
 New SKUs, with retained · PASS · IDs [1,2,3]
 Reused SKU, created only · PASS · IDs [2,3]
 Reused SKU, with retained · UNEXPECTED_REMOVAL · IDs [2,3]
+Archive, filtered list · PASS · Stored IDs [1,2]
+Archive, ID lookup · NOT_REMOVED · Stored IDs [1,2]
+Delete, ID lookup · PASS · Stored IDs [2]
 ```
 
-The last two runs execute the same SQL. Adding `retained: '*'` to the
+The two runs with a reused SKU execute the same SQL. Adding `retained: '*'` to the
 expectation makes the test fail when ID 1 disappears. It does not undo
 the import.
+
+### Archived or deleted?
+
+The last three runs of `node examples/sqlite.mjs` check a permanent deletion.
+Archiving hides document 1 from both the list and its count.
+The filtered check passes even though the
+row is still in the database. An ID lookup that includes archived documents
+catches the mistake and passes when the row is actually deleted.
 
 ## Reproduce a partial delete in CouchDB
 

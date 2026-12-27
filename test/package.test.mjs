@@ -57,12 +57,15 @@ main();
 
 const pageDouble = `
 const fail = import.meta.url.endsWith('?fail');
+const fault = new URL(import.meta.url).searchParams.get('fault');
+export const events: string[] = [];
 let clicked = false;
 let button = '';
 let notice = '';
 const page = {
   request: {
     async get(path: string) {
+      events.push('read');
       let body;
       if (path === '/api/profile') {
         button = 'Save';
@@ -92,12 +95,38 @@ const page = {
         const ids = clicked && fail ? [1, 2, 3, 4] : [1, 2, 3];
         body = { count: ids.length, results: ids.map(id => ({ id })) };
       } else throw new Error('Unexpected request: ' + path);
-      return { ok: () => true, status: () => 200, json: async (): Promise<any> => body };
+      const broken = fault?.endsWith(clicked ? '-after' : '-before');
+      const status = broken && fault?.startsWith('http-') ? 503 : 200;
+      if (broken && status === 200) {
+        if (fault?.startsWith('shape-')) {
+          body = { results: [] };
+        } else if (fault?.startsWith('envelope-')) {
+          body = { error: 'private message' };
+        } else if (Array.isArray(body)) {
+          Object.assign(body[1], { present: false, error: 'private message' });
+        } else {
+          Object.assign(body, { error: 'private message' });
+        }
+      }
+      let disposed = false;
+      return {
+        ok: () => status === 200, status: () => status,
+        async json(): Promise<any> {
+          if (disposed) throw new Error('Response was disposed');
+          return body;
+        },
+        async dispose() { events.push('dispose'); disposed = true; },
+      };
     },
   },
   getByRole(role: 'button', options: { name: string }) {
     if (options.name !== button || clicked) throw new Error('Unexpected button click');
-    return { async click() { clicked = true; } };
+    return {
+      async click() {
+        events.push('click');
+        clicked = true;
+      },
+    };
   },
   getByText(text: string, options: { exact: boolean }) {
     if (!clicked || text !== notice) throw new Error('Unexpected notice');
@@ -141,7 +170,9 @@ async function checkExamples(cwd) {
   assert.equal(blocks.length, codes.length);
   const files = blocks.map(([, code], i) => {
     const file = join(cwd, `example-${i}.mts`);
-    writeFileSync(file, pageDouble + code);
+    const [dependency, ...body] = code.split('\n');
+    const script = [pageDouble, dependency, 'export async function run() {', ...body, '}'];
+    writeFileSync(file, script.join('\n'));
     return file;
   });
   execFileSync(
@@ -149,11 +180,32 @@ async function checkExamples(cwd) {
     [tsc, '--strict', '--target', 'ES2022', '--module', 'NodeNext', ...files],
     { cwd, stdio: 'inherit' },
   );
-  for (const file of files) {
+  for (const [i, file] of files.entries()) {
     const url = pathToFileURL(file.replace(/\.mts$/, '.mjs'));
     // The query string creates a fresh module with a different server outcome.
-    await import(url);
-    await assert.rejects(import(url + '?fail'), (error) => {
+    const read = readme.includes(blocks[i][1]) ? ['read'] : ['read', 'dispose'];
+    async function check(query = '') {
+      const { run, events } = await import(url + query);
+      try {
+        await run();
+      } finally {
+        const order = query.endsWith('-before') ? read : [...read, 'click', ...read];
+        assert.deepEqual(events, order, 'Unexpected actions in example ' + i + query);
+      }
+    }
+    await check();
+    for (const phase of ['before', 'after']) {
+      await assert.rejects(check('?fault=http-' + phase), /failed \(503\)/);
+      await assert.rejects(check('?fault=app-' + phase), {
+        name: 'Error',
+        message: 'Read failed in the app',
+      });
+      if (blocks[i][1].includes('lookup(')) {
+        await assert.rejects(check('?fault=envelope-' + phase), /Read failed in the app/);
+        await assert.rejects(check('?fault=shape-' + phase), /lookup\(\) must return an array/);
+      }
+    }
+    await assert.rejects(check('?fail'), (error) => {
       const index = codes.indexOf(error.code);
       assert.notEqual(index, -1, `Unexpected error: ${error}`);
       codes.splice(index, 1);
@@ -209,9 +261,12 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     execFileSync(process.execPath, ['--unhandled-rejections=strict', 'consumer.' + ext], options);
   }
   await t.test('README and guide examples match the installed package', () => checkExamples(cwd));
-  await t.test('the SQLite example catches a replaced row', { skip: !isBuiltin('node:sqlite') }, () => {
+  await t.test('the SQLite examples match the documented output', { skip: !isBuiltin('node:sqlite') }, () => {
     copyFileSync(join(root, 'examples/sqlite.mjs'), join(cwd, 'sqlite.mjs'));
     const output = execFileSync(process.execPath, ['sqlite.mjs'], { cwd, encoding: 'utf8' });
+    assert.match(output, /Archive, filtered list · PASS · Stored IDs \[1,2\]/);
+    assert.match(output, /Archive, ID lookup · NOT_REMOVED · Stored IDs \[1,2\]/);
+    assert.match(output, /Delete, ID lookup · PASS · Stored IDs \[2\]/);
     const docs = readFileSync(join(root, 'examples/README.md'), 'utf8').replaceAll('\r\n', '\n');
     assert.ok(docs.includes('```text\n' + output.trim() + '\n```'));
   });

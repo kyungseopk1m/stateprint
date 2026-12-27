@@ -50,6 +50,7 @@ or adapt the snippet below.
 
 Import Stateprint at the top of your spec. Call `verify` inside a Playwright
 test after filling the name field with Sam. The request uses your `baseURL`.
+This API can send an `error` field even with HTTP 200.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -59,8 +60,9 @@ await stateprint.verify({
   async read() {
     const response = await page.request.get('/api/profile');
     if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
-    const { name, city }: { name: string; city: string } = await response.json();
-    return { name, city };
+    const profile: { name: string; city: string; error?: string } = await response.json();
+    if (profile.error != null) throw new Error('Read failed in the app');
+    return { name: profile.name, city: profile.city };
   },
   async action() {
     await page.getByRole('button', { name: 'Save' }).click();

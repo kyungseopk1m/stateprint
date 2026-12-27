@@ -3,7 +3,8 @@
 Start with the [Node example](../README.md#try-it-in-node) or run the
 [two-tab Playwright tests](../examples/README.md#two-tabs-one-lost-edit).
 The Playwright snippets below assume an existing test with a `page` fixture
-and a configured `baseURL`. Adapt the routes and controls to your app.
+and a configured `baseURL`. Adapt the routes, controls and error checks to
+your app. These examples treat any non-null `error` as a failed read.
 TypeScript projects need TypeScript 5.4 or later.
 
 ## Check a save
@@ -49,9 +50,14 @@ await stateprint.verify({
   compare: 'json',
   async read() {
     const response = await page.request.get('/bookmarks/42');
-    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
-    const { title, tags }: { title: string; tags: string[] } = await response.json();
-    return { title, tags };
+    try {
+      if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+      const item: { title: string; tags: string[]; error?: string } = await response.json();
+      if (item.error != null) throw new Error('Read failed in the app');
+      return { title: item.title, tags: item.tags };
+    } finally {
+      await response.dispose();
+    }
   },
   async action() {
     await page.getByRole('button', { name: 'Save bookmark' }).click();
@@ -91,8 +97,16 @@ await stateprint.verify({
   async lookup(ids) {
     const query = new URLSearchParams(ids.map(id => ['id', id]));
     const response = await page.request.get('/lookup?' + query);
-    if (!response.ok()) throw new Error(`Lookup failed (${response.status()})`);
-    return response.json();
+    try {
+      if (!response.ok()) throw new Error(`Lookup failed (${response.status()})`);
+      const rows = await response.json();
+      if (rows?.error != null || (Array.isArray(rows) && rows.some(row => row?.error != null))) {
+        throw new Error('Read failed in the app');
+      }
+      return rows;
+    } finally {
+      await response.dispose();
+    }
   },
   async action() {
     await page.getByRole('button', { name: 'Delete both documents' }).click();
@@ -117,7 +131,35 @@ If you can fetch **every** ID, use `readAll: () => fetchAllIds()` in place of
 `lookup`. A record can disappear from page one without being deleted. Never
 treat an incomplete page or a failed request as an empty collection.
 
+### Did the record disappear or move?
+
+Archiving a document removes it from the inbox. The inbox count also drops
+by one, so even a [counted list](#detect-incomplete-reads) can pass a deletion
+check while the document still exists. A second read of the same inbox gives
+the same answer. [Run the SQLite example](../examples/README.md#archived-or-deleted)
+to compare both readers.
+
+To check permanent deletion, look up the selected IDs across all folders,
+including the archive. Only return `present: false` when the API confirms
+absence. If the reader can't tell whether the document is missing or access
+was denied, throw. Stateprint will stop checking. A failed initial read
+prevents the click. A failed later read leaves the write unverified.
+
+For a per-ID endpoint, map HTTP 404 to `present: false` only if your API
+uses that status exclusively for missing records. Some APIs also return
+[404 for denied access](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.4).
+A failed batch lookup is never an empty result.
+
+Stateprint checks the IDs and booleans you return. Your reader must handle
+the API's error format. For example, [GraphQL can return partial data and
+errors together](https://graphql.org/learn/response/). A null field with an
+error is insufficient evidence of deletion.
+
 ## Timing and failures
+
+Playwright keeps [response bodies](https://playwright.dev/docs/api/class-apiresponse#api-response-dispose)
+until the request context closes. The examples here call `dispose()` to free
+them earlier, which helps with large lists or repeated reads.
 
 The action runs once after the preconditions pass. Wait for your app's
 completion signal inside `action`. Stateprint checks the result with one
@@ -177,9 +219,14 @@ await stateprint.verify({
   name: 'Import documents',
   async readAll(): Promise<IdSnapshot<string>> {
     const response = await page.request.get('/documents');
-    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
-    const { count, results } = await response.json();
-    return { ids: results.map((doc: { slug: string }) => doc.slug), total: count };
+    try {
+      if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+      const { count, results, error } = await response.json();
+      if (error != null) throw new Error('Read failed in the app');
+      return { ids: results.map((doc: { slug: string }) => doc.slug), total: count };
+    } finally {
+      await response.dispose();
+    }
   },
   async action() {
     await page.getByRole('button', { name: 'Import documents' }).click();
@@ -289,10 +336,14 @@ await stateprint.verify({
   name: 'Keep the same tags',
   async readAll() {
     const response = await page.request.get('/tags');
-    if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
-    const { count, results }: { count: number; results: { id: number }[] } =
-      await response.json();
-    return { ids: results.map(tag => tag.id), total: count };
+    try {
+      if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
+      const { count, results, error } = await response.json();
+      if (error != null) throw new Error('Read failed in the app');
+      return { ids: results.map((tag: { id: number }) => tag.id), total: count };
+    } finally {
+      await response.dispose();
+    }
   },
   async action() {
     await page.getByRole('button', { name: 'Remove tags' }).click();
