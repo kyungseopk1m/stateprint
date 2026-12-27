@@ -1,0 +1,3 @@
+# Count library code in GitHub's language breakdown.
+test/** -linguist-detectable
+examples/** -linguist-detectable
