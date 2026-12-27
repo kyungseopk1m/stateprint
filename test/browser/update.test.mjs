@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { transform } from 'esbuild';
 import { chromium } from 'playwright';
 import { StateprintError, stateprint } from 'stateprint';
 import { startProfile } from '../../examples/playwright/profile.mjs';
+
+async function readmeExample() {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const [, snippet] = readme.match(/^```ts\r?\n([\s\S]*?)^```/m);
+  const [dependency, ...body] = snippet.split(/\r?\n/);
+  // A data URL needs an absolute import. Keep the example's test body intact.
+  const header = dependency.replace("'stateprint'", JSON.stringify(import.meta.resolve('stateprint')));
+  const source = [header, 'export async function run(page) {', ...body, '}'].join('\n');
+  const { code } = await transform(source, { loader: 'ts', format: 'esm' });
+  return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+}
 
 async function openProfile(t, browser, outcome = 'save') {
   const { baseURL, writes, close } = await startProfile(outcome);
@@ -42,6 +55,29 @@ async function openProfile(t, browser, outcome = 'save') {
 test('profile updates that return HTTP 200 and show a success message', async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
+
+  for (const full of [false, true]) {
+    await t.test(`README on the local editor with ${full ? 'PUT' : 'PATCH'}`, async (t) => {
+      const example = await readmeExample();
+      const { tab, save, read, writes } = await openProfile(t, browser);
+      const page = await tab(full ? '/?full' : '/');
+      const other = await tab();
+      await other.getByLabel('City').fill('Paris');
+      await save(other);
+      await page.getByLabel('Name').fill('Sam');
+      if (full) {
+        await assert.rejects(example.run(page), {
+          name: 'StateprintError',
+          code: 'UNEXPECTED_CHANGE',
+          message: 'Rename profile\nExpected to stay unchanged: ["city"]\nMatched: ["name"]',
+        });
+      } else {
+        await example.run(page);
+      }
+      assert.equal(writes.length, 2);
+      assert.deepEqual(await read(), { name: 'Sam', city: full ? 'London' : 'Paris' });
+    });
+  }
 
   for (const full of [false, true]) {
     const scenario = full ? 'a stale form overwrites the city' : 'a patch preserves the new city';

@@ -50,9 +50,15 @@ A stale form can save the right name and overwrite a teammate's change to
 the city. [Run the two-tab example](https://github.com/kyungseopk1m/stateprint/tree/main/examples#two-tabs-one-lost-edit)
 or adapt the snippet below.
 
-Import Stateprint at the top of your spec. Call `verify` inside a Playwright
-test after filling the name field with Sam. The request uses your `baseURL`.
-This API can send an `error` field even with HTTP 200.
+The [local editor](https://github.com/kyungseopk1m/stateprint/blob/main/examples/playwright/profile.mjs)
+exports `startProfile()`. Use `const app = await startProfile()` and
+`await browser.newContext({ baseURL: app.baseURL })`. Open `/?full` in one
+tab, then save Paris as the city in a second tab at `/`. In the first tab,
+fill the name field with Sam and run the check below. Close the context
+and call `app.close()` in your test's cleanup.
+
+Import Stateprint at the top of your spec. Put the `verify` call inside
+the test. Adapt the read to your API, including errors returned with HTTP 200.
 
 ```ts
 import { stateprint } from 'stateprint';
@@ -60,7 +66,7 @@ import { stateprint } from 'stateprint';
 await stateprint.verify({
   name: 'Rename profile',
   async read() {
-    const response = await page.request.get('/api/profile');
+    const response = await page.request.get('/profile');
     try {
       if (!response.ok()) throw new Error(`Read failed (${response.status()})`);
       const profile: { name: string; city: string; error?: string } = await response.json();
@@ -72,7 +78,7 @@ await stateprint.verify({
   },
   async action() {
     await page.getByRole('button', { name: 'Save' }).click();
-    await page.getByText('Saved', { exact: true }).waitFor();
+    await page.getByText('Profile saved', { exact: true }).waitFor();
   },
   expect: { saved: { name: 'Sam' }, unchanged: '*' },
 });

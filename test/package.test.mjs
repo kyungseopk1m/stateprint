@@ -67,9 +67,9 @@ const page = {
     async get(path: string) {
       events.push('read');
       let body;
-      if (path === '/api/profile') {
+      if (path === '/profile') {
         button = 'Save';
-        notice = 'Saved';
+        notice = 'Profile saved';
         body = { name: clicked ? 'Sam' : 'Lee', city: clicked && fail ? 'Oslo' : 'Paris' };
       } else if (path === '/bookmarks/42') {
         button = 'Save bookmark';
