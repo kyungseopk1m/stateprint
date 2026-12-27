@@ -55,6 +55,21 @@ created.then((report) => {
   const first: number | undefined = report.firstMatchAttempt;
 });
 
+const batch: CreationCheck<string> = {
+  readAll: async () => ({ ids: [], total: 0 }),
+  action() {},
+  expect: { created: ['alpha'], retained: '*' },
+};
+const imported: Promise<CreationReport<string>> = stateprint.verify(batch);
+
+const deletion: RemovalCheck<number> = {
+  readAll: load,
+  action() {},
+  // @ts-expect-error A named check points to the bad ID before verify is called.
+  expect: { removed: ['42'] },
+};
+const deleted: Promise<RemovalReport<number>> = stateprint.verify(deletion);
+
 const stringCreation: Promise<CreationReport<string>> = stateprint.verify({
   lookup: (ids) => fetchPresence(ids),
   action() {},

@@ -5,7 +5,8 @@ Start with the [Node example](../README.md#try-it-in-node) or run the
 The Playwright snippets below assume an existing test with a `page` fixture
 and a configured `baseURL`. Adapt the routes, controls and error checks to
 your app. These examples treat any non-null `error` as a failed read.
-TypeScript projects need TypeScript 5.4 or later.
+TypeScript projects need TypeScript 5.4 or later. If you see “No overload
+matches this call”, try a [typed check](#finding-type-errors).
 
 ## Check a save
 
@@ -237,9 +238,9 @@ This example reads a small collection from an endpoint that returns a
 `count` and a `results` array.
 
 ```ts
-import { stateprint, type IdSnapshot } from 'stateprint';
+import { stateprint, type CreationCheck, type IdSnapshot } from 'stateprint';
 
-await stateprint.verify({
+const batch: CreationCheck<string> = {
   name: 'Import documents',
   async readAll(): Promise<IdSnapshot<string>> {
     const response = await page.request.get('/documents');
@@ -257,7 +258,9 @@ await stateprint.verify({
     await page.getByText('Import complete', { exact: true }).waitFor();
   },
   expect: { created: ['alpha', 'beta'], retained: '*' },
-});
+};
+
+await stateprint.verify(batch);
 ```
 
 ```text
@@ -282,15 +285,34 @@ Use isolated test data. Stateprint cannot tell who wrote a record. Another
 writer could create a target and make the check pass, or delete an unrelated
 row and trigger `UNEXPECTED_REMOVAL` when you use `retained: '*'`.
 
+### Finding type errors
+
+If TypeScript says `readAll` should be `undefined`, check the IDs first.
+For example, `removed: ['42']` cannot match a numeric ID. Declare a typed
+variable before calling `verify`, as in the [import example](#check-a-batch-import).
+With `RemovalCheck<number>`, TypeScript can point directly at `'42'`.
+Use your app's ID type, including any literal union.
+
+Import the type you need from `stateprint`. For example, use
+`CreationCheck<Id>` for imports or `UpdateCheck<Profile>` for a flat
+profile. On `main` (unreleased), use `JsonUpdateCheck<Bookmark>` for
+[JSON fields](#compare-arrays-and-nested-fields) and `MembershipCheck<Id>`
+for [an unchanged collection](#protect-a-tag-list).
+
+An explicit type keeps `retained: '*'` from widening to `string` when you
+move a check into a variable. For an initially empty list, declare the ID
+type, for example `let ids: number[] = []`.
+
 ### Detect incomplete reads
 
 Suppose the first page shows one tag and the server reports two. Passing
 just the first page to `readAll()` can hide an existing tag during creation
 or leave it unprotected during deletion.
 
-Return `{ ids, total }` as above to compare the number of unique IDs with
-the server's total for the same collection. Fetch every page yourself or
-use `lookup(ids)`. Keep the same return format on every read.
+Return `{ ids, total }` as in the [import example](#check-a-batch-import)
+to compare the number of unique IDs with the server's total for the same
+collection. Fetch every page yourself or use `lookup(ids)`. Keep the same
+return format on every read.
 
 - A mismatch before the action throws a `TypeError` and skips the write.
 - A mismatch after the action stops the check, including retries and
@@ -310,10 +332,10 @@ or changes made between page requests.
 ### Catch a delete that went too far
 
 Deleting both selected rows can still be wrong if a third row disappears.
-Add `retained` to the [bulk delete](#check-a-bulk-delete) expectation.
+Use `expect: selection` in the [bulk delete](#check-a-bulk-delete) example.
 
 ```ts
-const expect = { removed: ['alpha', 'beta'], retained: ['gamma'] };
+const selection = { removed: ['alpha', 'beta'], retained: ['gamma'] };
 ```
 
 Use `retained` with either `created` or `removed`. Each protected ID must be
