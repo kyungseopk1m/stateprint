@@ -63,6 +63,9 @@ test('the offline playground compares guarded and unguarded saves', async (t) =>
   assert.equal(await page.locator('#message').textContent(), 'Skipped');
 
   await page.setViewportSize({ width: 320, height: 700 });
+  const bar = page.locator('#result .bar');
+  assert.ok(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth));
+  assert.equal(await page.locator('.brand svg').getAttribute('aria-hidden'), 'true');
   await button('Test code').click();
   const literal = '<b>Sam</b>';
   await name.fill(literal);

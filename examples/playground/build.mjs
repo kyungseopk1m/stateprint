@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { rename } from './profile.mjs';
 
 const template = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+const logo = await readFile(new URL('../../docs/logo.svg', import.meta.url), 'utf8');
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('./ui.mjs', import.meta.url))],
   bundle: true,
@@ -12,7 +13,9 @@ const { outputFiles } = await build({
   platform: 'browser',
   minify: true,
 });
-const html = template.replace('<!-- bundle -->', () => `<script>${outputFiles[0].text}</script>`);
+const html = template
+  .replace('<!-- logo -->', logo.trim())
+  .replace('<!-- bundle -->', () => `<script>${outputFiles[0].text}</script>`);
 const target = resolve('stateprint-demo.html');
 await writeFile(target, html);
 

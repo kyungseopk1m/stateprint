@@ -9,11 +9,12 @@
 * { box-sizing: border-box }
 :root {
   color-scheme: light;
-  --ink: #18213a; --gray: #59657c; --line: #dee3ec; --blue: #5041dc;
+  --ink: #18213a; --gray: #59657c; --line: #dee3ec;
+  --blue: #007AFF; --action: #0068DA;
   --green: #087252; --red: #b3243b;
   --mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  color: var(--ink); background: #f5f7fb;
+  color: var(--ink); background: #F4F8FC;
 }
 body, h1, h2, p, pre { margin: 0 }
 body { padding: 0 30px 36px }
@@ -25,11 +26,11 @@ header { padding: 23px 0 30px }
 .brand small { color: var(--gray); font-size: 14px; font-weight: 480; letter-spacing: 0; border-left: 1px solid #ccd1df; padding-left: 13px; margin-left: 5px }
 button, input { font: inherit; color: inherit }
 button { background: transparent; border: 0; cursor: pointer; gap: 7px; padding: 7px; font-weight: 540 }
-button:hover { color: var(--blue) }
-:focus-visible { outline: 3px solid #8c80ff; outline-offset: 3px }
+button:hover { color: var(--action) }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px }
 svg { flex: none; vertical-align: middle }
 #reset { color: var(--gray); font-size: 14px }
-#reset:hover { color: var(--blue) }
+#reset:hover { color: var(--action) }
 h1 { font-size: clamp(27px,4.3vw,41px); line-height: 1.14; letter-spacing: -.048em; font-weight: 745 }
 h1 span { color: var(--blue) }
 .lead { color: var(--gray); margin: 10px 0 25px; font-size: 16px; line-height: 1.55 }
@@ -53,10 +54,10 @@ input[readonly] { background: #f5f7fa; color: var(--gray); border-color: #e4e7ef
 legend { padding: 0; margin: 4px 0 7px }
 .tabs { gap: 3px; padding: 3px; border-radius: 9px; background: #f0f2f7; font-size: 13px }
 .tabs button { flex: 1; justify-content: center; padding: 7px 0; white-space: nowrap; color: #505c72; border-radius: 6px }
-.tabs button[aria-pressed=true] { color: #4033c3; background: #fff; box-shadow: 0 1px 4px #16224c21; font-weight: 620 }
-.tabs button:hover { color: var(--blue) }
-#save { margin-top: 16px; width: 100%; border-radius: 8px; color: white; background: var(--blue); justify-content: center; padding: 10px; font-size: 14px; font-weight: 620 }
-#save:hover { background: #3f32bf }
+.tabs button[aria-pressed=true] { color: var(--action); background: #fff; box-shadow: 0 1px 4px #163A5721; font-weight: 620 }
+.tabs button:hover { color: var(--action) }
+#save { margin-top: 16px; width: 100%; border-radius: 8px; color: white; background: var(--action); justify-content: center; padding: 10px; font-size: 14px; font-weight: 620 }
+#save:hover { background: #005ABC }
 [hidden] { display: none !important }
 .result { padding: 19px 22px; display: flex; flex-direction: column; gap: 14px }
 .verdict { gap: 9px; color: var(--red); font-size: 20px; letter-spacing: -.035em; font-weight: 670 }
@@ -76,14 +77,14 @@ td:nth-child(3) { font-weight: 620 }
 td:last-child { font-size: 13px; font-weight: 580 }
 tr.bad td { color: var(--red); background: #fff0f2; border-top-color: #ffdae0 }
 .row { gap: 6px }
-.code { background: #192139; border: none; margin-top: 18px; color: #eef2ff; padding: 0 22px 19px }
-.tools { padding: 12px 0 6px; color: #b8c3e0; font-size: 13px }
+.code { background: #10253D; border: none; margin-top: 18px; color: #EEF6FF; padding: 0 22px 19px }
+.tools { padding: 12px 0 6px; color: #B6CAE1; font-size: 13px }
 .tools button { color: inherit; font-size: inherit; padding-inline: 0 }
 .tools button:hover { color: white }
 .tools button[aria-pressed=true] { color: white; font-weight: 660 }
 .tools nav { display: flex; gap: 19px }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 14px/1.65 var(--mono) }
-.fn { color: #b8a6ff } .lit { color: #80e2c3 } .key { color: #a1cdff }
+.fn { color: #78D8FF } .lit { color: #80e2c3 } .key { color: #ADD4FF }
 footer { color: var(--gray); font-size: 13px; margin-top: 14px; text-align: center }
 @media (max-width: 840px) {
   body { padding: 0 18px 24px }
@@ -113,6 +114,8 @@ footer { color: var(--gray); font-size: 13px; margin-top: 14px; text-align: cent
 }
 @media (max-width: 370px) {
   .brand small, td .row svg { display: none }
+  .bar { padding-inline: 10px }
+  label.guard { gap: 5px }
   .verdict { flex-direction: column; align-items: flex-start }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -125,11 +128,7 @@ footer { color: var(--gray); font-size: 13px; margin-top: 14px; text-align: cent
 <main>
   <header>
     <div class="brand">
-      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="9" fill="#5041dc"/>
-        <path d="M7 13 16 8 25 13 16 18Z" fill="white"/>
-        <path d="m7 18 9 5 9-5" fill="none" stroke="#b9ffea" stroke-width="2.6" stroke-linecap="round"/>
-      </svg>
+      <!-- logo -->
       Stateprint <small>Playground</small>
     </div>
     <button id="reset"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 8a7 7 0 1 1 1 6M3 3v5h5"/></svg>Reset</button>
