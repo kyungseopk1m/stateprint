@@ -219,14 +219,75 @@ Use literal selectors and simple options. A custom fixture returning a
 locator, or a filter that captures another locator, can keep a reference to
 the original tab. Use `concurrentEdit` for those cases.
 
-If the URL loads a list and the test already calls `await openEditor(page)`
-to open a dialog, try `--reopen-helper openEditor`. Stateprint repeats that
-call with the new tab after navigation, including editor-based reads. The helper
-must be called once before the selected inputs and take only the page.
-Use a name beginning with open or show, such as `showDetails`. Check
-that it always selects the same record, even after a rename. A helper that
-creates, changes or submits data is unsafe here. Choose either this option
-or `--reopen`.
+## Reuse an editor across tabs
+
+`explore` can bind one page object per tab. Start with the original test.
+
+```ts
+const editor = new ProfilePage(page);
+await editor.open(record.id);
+await editor.name.fill('Sam');
+await editor.address().getByLabel('City').fill('Oslo');
+await editor.save();
+```
+
+If the URL already opens the editor, preview with no extra settings. If
+each tab needs the opening step, select the existing call by name.
+
+```sh
+npx stateprint explore tests/profile.spec.ts --reopen-helper editor.open
+```
+
+Each new tab visits the original editor URL. Stateprint constructs another
+`ProfilePage` with that tab and calls the selected opener. Fields, aliases
+and the save use the same instance. A locator from another page stops the
+check. Simple factories such as `profileDriver(page)` and save buttons such
+as `editor.saveButton.click()` work too. Review constructors, getters and
+locator methods first. They can run repeatedly and must never write data.
+Use an immutable key that identifies the record even after a rename.
+
+### A fixture supplies the object
+
+If the spec imports `test` from a module that also exports
+`editorDriver(page)`, keep the original fixture and name its factory.
+
+```sh
+npx stateprint explore tests/panel.spec.ts --page-object editor=editorDriver
+```
+
+For an exported class use `--page-object editor=new:PanelEditor`.
+A fixture alias such as `{ authedPage: page, editor }` is supported with
+this option. Only the generated file imports the named export. Preview
+checks the syntax, so verify that the export exists and returns the same
+kind of object. It must need only a page. New tabs share the browser
+context and cannot inherit listeners or routes attached to the first page.
+
+### An opener returns a dialog
+
+An existing test can store the result of opening or saving.
+
+```ts
+const dialog = await openEditor(page);
+await nameInput(dialog).fill('Sam');
+await dialog.getByLabel('City').fill('Oslo');
+const response = await saveAndWait(page, dialog);
+```
+
+```sh
+npx stateprint explore tests/customer.spec.ts --reopen-helper openEditor --save saveAndWait
+```
+
+A local selector like `const nameInput = root => root.getByLabel('Name')`
+can receive the new dialog. The original test keeps its response assertions.
+Probes await the save and discard its response. They read the saved values
+independently. The CLI can suggest both options in `candidates[].hint`.
+
+Openers must be awaited once before the selected inputs. Use a name
+beginning with open, show or startEdit. Simple calls may also pass literal
+arguments or dot paths from earlier local constants independent of the page.
+Choose either `--reopen-helper` or `--reopen`. Check that the opener
+does not create, change or submit a record. For multi-stage edits, several
+page objects or custom save sequences, use [concurrentEdit](concurrent-edit.md).
 
 The explorer ignores page setup in other tests removed from a probe. Setup
 in the selected test or shared hooks can still block exploration. When
@@ -280,5 +341,5 @@ conflict policy. Whole-form replacement may be intentional.
 - Fresh tabs observe the UI, including caches and session state. The check
   polls after writes for up to 2.5 seconds and confirms a matching result
   after 150 ms. It cannot prove database durability or simulate separate users.
-  For custom page objects, rich text, autosave, or more complex reads,
+  For more complex page objects, rich text, autosave, or more complex reads,
   use [concurrentEdit](concurrent-edit.md) directly.

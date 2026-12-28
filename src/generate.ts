@@ -1,3 +1,4 @@
+import { editorCalls, factoryImport, type EditorPlan } from './editor.js';
 import { findReadAssertion, inferReader } from './infer-reader.js';
 import { validateReader, type ReadHelper } from './read-helper.js';
 import type TS from 'typescript';
@@ -23,6 +24,7 @@ const ts = compiler();
 
 export type Options = {
   explore?: boolean;
+  pageObject?: string;
   reader?: ReadHelper;
   editLine?: number;
   reopenHelper?: string;
@@ -33,6 +35,7 @@ export type Options = {
   cleanup?: string;
 };
 type Pair = {
+  editor: EditorPlan;
   edits: Edit[];
   tail: readonly TS.Statement[];
   reveal: string;
@@ -53,6 +56,15 @@ function awaited(node?: TS.Statement) {
   if (!node || !ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) return;
   const call = node.expression.expression;
   if (ts.isCallExpression(call)) return call;
+}
+
+// Some helpers return the response for later assertions. A probe only
+// needs the awaited save and must never turn that response into a read.
+function capturedCall(stmt: TS.Statement) {
+  if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const) ||
+    stmt.declarationList.declarations.length !== 1) return;
+  const init = stmt.declarationList.declarations[0]!.initializer;
+  if (init && ts.isAwaitExpression(init) && ts.isCallExpression(init.expression)) return init.expression;
 }
 
 function method(call?: TS.CallExpression) {
@@ -138,29 +150,15 @@ function actionTarget(expr: TS.Expression, locals: Map<string, TS.Expression>) {
   }
 }
 
-function usesPage(
-  node: TS.Node,
-  locals: Map<string, TS.Expression>,
-  seen = new Set<string>(),
-): boolean {
-  if (ts.isIdentifier(node)) {
-    if (node.text === 'page') return true;
-    const value = locals.get(node.text);
-    if (!value || seen.has(node.text)) return false;
-    seen.add(node.text);
-    return usesPage(value, locals, seen);
-  }
-  return !!ts.forEachChild(node, (child) => usesPage(child, locals, seen) || undefined);
-}
-
 function pair(
   body: TS.Block,
   options: Options,
-  outer?: Map<string, TS.Expression>,
-  setupCalls = { reopen: 0 },
+  outer: Map<string, TS.Expression> | undefined,
+  setupCalls: EditorPlan,
 ): Pair {
   const lines = body.statements;
   const locals = new Map(outer);
+  const editor = options.explore ? editorCalls(ts, locals, setupCalls, sensitive, options) : undefined;
   const edits: Edit[] = [];
   const moved: string[] = [];
   let start = -1;
@@ -196,8 +194,8 @@ function pair(
       )
         return target.getText();
     }
-    if (options.explore && target && !/^page\s*\./.test(target.getText()))
-      return scopedLocator(expr, locals);
+    if (options.explore && (!target || !/^page\s*\./.test(target.getText())))
+      return scopedLocator(expr, locals) || editor?.locator(expr) || '';
     return target && /^page\s*\./.test(target.getText()) ? target.getText() : '';
   }
 
@@ -236,20 +234,7 @@ function pair(
       throw new Error('Open an existing editor by URL without earlier form actions.');
     if (options.editLine && sensitive.test(prefix))
       throw new Error('Select a test without sensitive setup before the edit.');
-    if (options.reopenHelper) {
-      const matches = lines.filter((s) => {
-        const call = awaited(s);
-        return (
-          call &&
-          s.end <= end &&
-          ts.isIdentifier(call.expression) &&
-          call.expression.text === options.reopenHelper &&
-          call.arguments.length === 1 &&
-          call.arguments[0]?.getText() === 'page'
-        );
-      });
-      setupCalls.reopen += matches.length;
-    }
+    editor?.setup(lines, end);
     return prefix;
   }
 
@@ -267,7 +252,8 @@ function pair(
     offset = matches[0]!.i;
   }
   for (const [i, line] of lines.entries()) {
-    if (ts.isVariableStatement(line) && line.declarationList.flags & ts.NodeFlags.Const) {
+    const captured = options.explore && start >= 0 ? capturedCall(line) : undefined;
+    if (!captured && ts.isVariableStatement(line) && line.declarationList.flags & ts.NodeFlags.Const) {
       for (const d of line.declarationList.declarations) {
         if (start >= 0 && (!ts.isIdentifier(d.name) || literal(d.initializer) === undefined))
           throw new Error('Only constant text declarations can move before the first edit.');
@@ -277,8 +263,10 @@ function pair(
       continue;
     }
     if (i < offset) continue;
-    const call = awaited(line);
+    const call = captured ?? awaited(line);
     const action = method(call);
+    const capturedSave = captured && action !== 'click' ? editor?.save(captured) : undefined;
+    if (captured && !capturedSave) break;
     if (start < 0 && call?.expression.getText() === 'test.step') {
       const fn = call.arguments[1];
       if (
@@ -338,16 +326,11 @@ function pair(
         ? call.expression.text === options.save
         : /^(?:trigger|waitFor)AutoSave$/i.test(call.expression.text)) &&
       call.arguments[0]?.getText() === 'page' &&
-      (call.arguments.length === 1 ||
-        (options.explore &&
-          !!options.save &&
-          call.arguments.length === 2 &&
-          ts.isIdentifier(call.arguments[1]!) &&
-          locals.has(call.arguments[1]!.getText()) &&
-          !usesPage(call.arguments[1]!, locals)));
-    if (helper || action === 'click') {
-      let click = line.getText();
-      if (!helper) {
+      call.arguments.length === 1;
+    const save = capturedSave ?? (!helper && action !== 'click' ? editor?.save(call) : undefined);
+    if (helper || save || action === 'click') {
+      let click = save ?? line.getText();
+      if (!helper && !save) {
         const base = (call.expression as TS.PropertyAccessExpression).expression;
         const direct = base.getText() === 'page';
         const label = direct ? literal(call.arguments[0]) : locator(base);
@@ -367,7 +350,9 @@ function pair(
           break;
         const control =
           options.explore && !direct
-            ? (target?.arguments.map((a) => a.getText()).join(' ') ?? '')
+            ? (label.startsWith('spObject(page).') && !target?.arguments.length
+              ? label.split('.').at(-1)!
+              : (target?.arguments.map((a) => a.getText()).join(' ') ?? ''))
             : label;
         if (
           !(options.save
@@ -392,9 +377,11 @@ function pair(
           }
           break;
         }
+        if (label.startsWith('spObject(page).') && /delete|remove|discard|cancel|create|publish/i.test(control)) break;
         if (!direct) click = 'await ' + label + '.click();';
       }
       if (edits.length < 2) break;
+      if (options.explore && options.save && /^(?:.*\.)?(?:delete|remove|create|destroy|register|publish)(?:[A-Z_]|$)/.test(options.save)) break;
       if (!helper && /['"](?:create|register|sign up|log in|delete|remove)\b/i.test(click))
         throw new Error('Choose an update action for an existing record.');
       const cleanup = lines
@@ -414,6 +401,7 @@ function pair(
           );
       }
       return {
+        editor: setupCalls,
         edits,
         tail: lines.slice(i + 1, cleanup.length && cleanup[0] === lines.at(-1) ? -1 : undefined),
         click,
@@ -430,7 +418,7 @@ function pair(
   );
 }
 
-export type Hint = { editLine: number; save?: string };
+export type Hint = { editLine: number; save?: string; reopenHelper?: string };
 
 // A hint never authorizes a run. Only suggest the start of a complete group,
 // then let the regular generator validate the option combination.
@@ -439,8 +427,12 @@ function groups(fn?: TS.Expression) {
   if (!fn || !ts.isArrowFunction(fn) || !ts.isBlock(fn.body)) return found;
   let start = 0;
   let count = 0;
+  const openers: string[] = [];
   for (const stmt of fn.body.statements) {
-    const call = awaited(stmt);
+    const captured = capturedCall(stmt);
+    const call = awaited(stmt) ?? captured;
+    if (captured && /^(?:open|show)(?:[A-Z_]\w*)?$/.test(captured.expression.getText())
+      && !sensitive.test(captured.expression.getText())) openers.push(captured.expression.getText());
     if (call && ['fill', 'check', 'uncheck'].includes(method(call) ?? '')) {
       if (!count)
         start = call.getSourceFile().getLineAndCharacterOfPosition(call.getStart()).line + 1;
@@ -448,13 +440,15 @@ function groups(fn?: TS.Expression) {
       continue;
     }
     if (call && count >= 2 && count <= 4) {
-      if (method(call) === 'click') found.push({ editLine: start });
+      const hint = { editLine: start, ...(openers.length === 1 ? {reopenHelper:openers[0]!} : {}) };
+      if (method(call) === 'click' || (ts.isPropertyAccessExpression(call.expression) &&
+          /^(?:save|saveChanges|submit|update)$/.test(call.expression.name.text))) found.push(hint);
       else if (
         ts.isIdentifier(call.expression) &&
         /^save[A-Z]\w*$/.test(call.expression.text) &&
         !sensitive.test(call.expression.text)
       )
-        found.push({ editLine: start, save: call.expression.text });
+        found.push({ ...hint, save: call.expression.text });
     }
     count = 0;
   }
@@ -557,7 +551,8 @@ export function generate(
         ts.isObjectBindingPattern(p.name) &&
         p.name.elements.some(
           (e) =>
-            e.name.getText() === 'page' && (!e.propertyName || e.propertyName.getText() === 'page'),
+            e.name.getText() === 'page' && (!e.propertyName || e.propertyName.getText() === 'page' ||
+              (options.explore && !!options.pageObject && ts.isIdentifier(e.propertyName))),
         ),
     )
   )
@@ -573,10 +568,23 @@ export function generate(
       /\.goto\([^)]*\.new[A-Z]|['"-](?:submit|create)-new-/.test(fn.body.getText()))
   )
     throw new Error('Choose an existing record, not a new or published item.');
-  const setupCalls = { reopen: 0 };
+  const fixtures = new Set<string>();
+  for (const param of fn.parameters) {
+    if (ts.isObjectBindingPattern(param.name))
+      for (const element of param.name.elements) fixtures.add(element.name.getText());
+  }
+  const setupCalls: EditorPlan = { count: 0, fixtures };
   const plan = pair(fn.body, options, undefined, setupCalls);
-  if (options.reopenHelper && setupCalls.reopen !== 1)
-    throw new Error('Expected one awaited reopen helper called with page before the inputs.');
+  const extraImport = options.pageObject ? factoryImport(ts, fn, options.pageObject) : '';
+  if (options.pageObject && !setupCalls.object)
+    throw new Error('The selected fixture must supply a field or save action.');
+  if (setupCalls.object) {
+    if (/\bsp(?:Factory|Object|Objects)\b/.test(source))
+      throw new Error('Test variables conflict with the page object binding.');
+    warn?.('Verify that each tab can reopen this editor and that its constructor never writes.');
+  }
+  if (options.reopenHelper && setupCalls.count !== 1)
+    throw new Error('Expected one awaited reopen helper for this editor before the inputs.');
   if (options.editLine)
     warn?.(
       'Each probe repeats every setup step before the selected input, including earlier submissions.',
@@ -659,6 +667,7 @@ export function generate(
   let output = source;
   for (const { node, text } of changes.sort((a, b) => b.node.getStart() - a.node.getStart()))
     output = output.slice(0, node.getStart()) + text + output.slice(node.end);
+  output = extraImport + output;
   parse(output);
   const note = probe
     ? 'Only the selected pair is exercised. Other changes are omitted.'
@@ -676,7 +685,7 @@ export function generate(
 function render(
   header: string,
   plan: Pair,
-  { reopen, ready, reopenHelper, reader }: Options,
+  { reopen, ready, reader }: Options,
   probe?: Probe,
 ) {
   const readiness = ready
@@ -685,13 +694,28 @@ function render(
   const loop = probe
     ? `${probe.record ? 'if (process.env.STATEPRINT_RESULT) ' : ''}for (const { first: spFirst, stale: spOverlap } of ${JSON.stringify(probe.cases)}) {`
     : 'for (const spFirst of [0, 1]) {\n  for (const spOverlap of [false, true]) {';
+  const { object, reopen: repeat } = plan.editor;
+  const binding = object ? `
+      const spObjects = new WeakMap([[spOriginal, ${object.name}]]);
+      const spObject = (page = spOriginal) => {
+        const instance = spObjects.get(page);
+        if (!instance) throw new Error('Missing editor for this tab');
+        return instance;
+      };` : '';
+  const fields = '[' + plan.edits.map((e) => e.field).join(', ') + ']';
+  const access = object ? `{
+        const locators = ${fields};
+        if (locators.some(field => field.page() !== page))
+          throw new Error('The page object returned a locator from another tab');
+        return locators;
+      }` : fields;
   const common = `${loop}
     ${header}{${plan.prefix}
       const spOriginal = page;
-      const spURL = page.url();
+      const spURL = page.url();${binding}
       const spReveal = async (page = spOriginal) => { ${plan.reveal} ${readiness} };
       await spReveal();
-      const spFields = (page = spOriginal) => [${plan.edits.map((e) => e.field).join(', ')}];
+      const spFields = (page = spOriginal) => ${access};
       const spSave = async (page = spOriginal) => { ${plan.click} };
       const spChanges = [${plan.edits.map((e) => e.value).join(', ')}];
       const spChecks = [${plan.edits.map((e) => e.toggle).join(', ')}];
@@ -716,7 +740,7 @@ function render(
       const spOpen = async () => {
         const tab = await page.context().newPage();
         try {
-          await tab.goto(spURL);${reopenHelper ? '\n          await ' + reopenHelper + '(tab);' : ''}${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
+          await tab.goto(spURL);${object ? '\n          spObjects.set(tab, ' + object.create + ');' : ''}${repeat ? '\n          ' + repeat : ''}${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
           await spReveal(tab);
           return tab;
         } catch (error) {

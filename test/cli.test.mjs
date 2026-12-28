@@ -247,7 +247,16 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
   const stored =
     "const fetchRow = (request: import('playwright/test').APIRequestContext) => request.get('/profile');\n" +
     mixed.replace('{ page }', '{ page, request }');
-  const files = [input, mixed, input, mixed, input, mixed, typed, stored].map((text, i) => {
+  const object = `class Editor {
+    constructor(readonly page: import('playwright/test').Page) {}
+    get city() { return this.page.getByLabel('City'); }
+    save() { return this.page.getByText('Save').click(); }
+  }
+` + input
+    .replace("const city = page.getByLabel('City');", 'const editor = new Editor(page);')
+    .replace('city.fill', 'editor.city.fill')
+    .replace("page.getByRole('button', { name: 'Save' }).click()", 'editor.save()');
+  const files = [input, mixed, input, mixed, input, mixed, typed, stored, object].map((text, i) => {
     const file = join(dir, 'example' + i + '.ts');
     writeFileSync(
       file,

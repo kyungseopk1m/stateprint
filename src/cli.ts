@@ -10,6 +10,7 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --project <name>  Select one Playwright project for exploration
   --config <path>   Playwright configuration for exploration
   --edit-line <n>   Start at this input line and repeat earlier setup in each probe
+  --page-object <pair>    Bind a fixture using name=factory or name=new:Class (explore only)
   --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
   --infer-read            Use the suggested API read after review (explore only)
   --read-helper <name>    Read persisted values with an existing helper (explore only)
@@ -39,6 +40,7 @@ async function main() {
     allowPositionals: true,
     options: {
       'edit-line': { type: 'string' },
+      'page-object': { type: 'string' },
       'infer-read': { type: 'boolean' },
       'read-helper': { type: 'string' },
       'read-fields': { type: 'string' },
@@ -67,8 +69,8 @@ async function main() {
   if ((command !== 'generate' && command !== 'explore') || !input || positionals.length !== 2)
     throw new Error(help);
   if (values.write && values['dry-run']) throw new Error('Choose --dry-run or --write.');
-  if (!/\.(spec|test)\.[jt]s$/.test(input) || /\.stateprint\.(spec|test)\.[jt]s$/.test(input))
-    throw new Error('Expected a .spec.ts, .test.ts, .spec.js or .test.js file.');
+  if (!/\.(spec|test|e2e)\.[jt]s$/.test(input) || /\.stateprint\.(spec|test|e2e)\.[jt]s$/.test(input))
+    throw new Error('Expected a .spec, .test or .e2e file in TypeScript or JavaScript.');
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
   if (command === 'explore') {
@@ -80,7 +82,10 @@ async function main() {
       throw new Error('Expected a positive line number for --edit-line.');
     const helper = values['reopen-helper'];
     if (helper && values.reopen) throw new Error('Choose --reopen or --reopen-helper.');
-    if (helper && !/^(?:open|show)(?:[A-Z_]\w*)?$/.test(helper))
+    const binding = values['page-object'];
+    if (binding && !/^[a-zA-Z_$][\w$]*=(?:new:)?[a-zA-Z_$][\w$]*$/.test(binding))
+      throw new Error('Use --page-object fixture=factory or fixture=new:Class.');
+    if (helper && !/^(?:[a-zA-Z_$][\w$]*\.)?(?:open|show|startEdit)(?:[A-Z_]\w*)?$/.test(helper))
       throw new Error('Use the name of an open or show helper.');
     const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
     const reader = readOptions(
@@ -89,6 +94,7 @@ async function main() {
     if (reader && values['infer-read'])
       throw new Error('Choose --infer-read or explicit --read-* options.');
     return explore(input, {
+      ...(binding ? { pageObject: binding } : {}),
       ...(values['infer-read'] ? { inferRead: true } : {}),
       ...(reader ? { reader } : {}),
       ...values,
@@ -103,6 +109,7 @@ async function main() {
     values.json ||
     values['edit-line'] ||
     values['reopen-helper'] ||
+    values['page-object'] ||
     values['infer-read'] ||
     values['read-helper'] ||
     values['read-args'] ||
@@ -113,7 +120,7 @@ async function main() {
   const { generate } = require('./generate.js') as typeof import('./generate.js');
   const out = generate(readFileSync(input, 'utf8'), values, console.error);
   if (values.reopen) console.error('Check that reopening the editor never submits a change.');
-  const dest = input.replace(/\.(spec|test)\.[jt]s$/, (suffix) => '.stateprint' + suffix);
+  const dest = input.replace(/\.(spec|test|e2e)\.[jt]s$/, (suffix) => '.stateprint' + suffix);
   console.error(
     'Review before running: each check needs a fresh disposable record and a directly reopenable URL.',
   );

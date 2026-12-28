@@ -138,30 +138,26 @@ export async function explore(input: string, options: Flags) {
       candidate.reason = error instanceof Error ? error.message : 'Unsupported test.';
     }
     if (candidate.reason && !options.editLine && hints.length === 1) {
-      const hint = hints[0]!;
-      if (!hint.save || !options.save || hint.save === options.save) {
-        try {
-          generate(source, { ...options, title, ...hint });
-          candidate.hint = hint;
-          if (hint.save) {
-            try {
-              let firstLine: number | undefined;
-              generate(
-                source,
-                { ...options, title, save: hint.save },
-                undefined,
-                undefined,
-                (fields) => {
-                  firstLine = fields[0];
-                },
-              );
-              if (firstLine === hint.editLine) candidate.hint = { save: hint.save };
-            } catch {
-              // Earlier actions still require explicit selection.
+      const { editLine, save, reopenHelper } = hints[0]!;
+      if (!save || !options.save || save === options.save) {
+        // Prefer an existing start-line hint over replaying another helper.
+        const choices: Partial<Hint>[] = [save ? { save } : {}];
+        if (reopenHelper && !options.reopen && !options.reopenHelper)
+          choices.push({ ...choices[0], reopenHelper });
+        for (const choice of choices) {
+          try {
+            generate(source, { ...options, title, editLine, ...choice });
+            candidate.hint = { editLine, ...choice };
+            if (choice.save || choice.reopenHelper) {
+              let first: number | undefined;
+              generate(source, { ...options, title, ...choice }, undefined, undefined,
+                (fields) => { first = fields[0]; });
+              if (first === editLine) candidate.hint = choice;
             }
+          } catch {
+            // A shorter command may still need the explicit starting line.
           }
-        } catch {
-          // Keep the original reason when more than a start line or save helper is needed.
+          if (candidate.hint) break;
         }
       }
     }
@@ -217,6 +213,7 @@ export async function explore(input: string, options: Flags) {
               line +
               ': inspect earlier steps before trying' +
               (hint.editLine ? ' --edit-line ' + hint.editLine : '') +
+              (hint.reopenHelper ? ' --reopen-helper ' + hint.reopenHelper : '') +
               (hint.save ? ' --save ' + hint.save : ''),
           );
       }
@@ -247,7 +244,7 @@ export async function explore(input: string, options: Flags) {
   if (eligible.length !== 1)
     throw new Error('Select one eligible test with --title before running.');
   const target = eligible[0]!;
-  if (!options.json && (options.reader || options.inferRead || options.reopenHelper || options.editLine))
+  if (!options.json)
     for (const warning of target.warnings) console.error(warning);
   const selected = {
     ...options,
@@ -258,7 +255,7 @@ export async function explore(input: string, options: Flags) {
   for (let a = 0; a < target.fields.length; a++)
     for (let b = a + 1; b < target.fields.length; b++) pairs.push([a, b]);
   const sibling = (tag: string) =>
-    input.replace(/\.(?:spec|test)\.[jt]s$/, (suffix) => tag + suffix);
+    input.replace(/\.(?:spec|test|e2e)\.[jt]s$/, (suffix) => tag + suffix);
   const output = (i: number, j: number) => sibling('.' + (i + 1) + '-' + (j + 1) + '.stateprint');
   if (options.write && pairs.some(([a, b]) => existsSync(output(a, b))))
     throw new Error('An output file already exists. Move it before exploring.');
