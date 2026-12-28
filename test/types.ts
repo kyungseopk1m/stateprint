@@ -437,3 +437,51 @@ declare const beyondLimit: () => { title: string; data: NestedDate<16> };
 // @ts-expect-error The final level checked at compile time still contains a Date.
 stateprint.verify({ read: withinLimit, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
 stateprint.verify({ read: beyondLimit, compare: 'json', action() {}, expect: { saved: { title: 'New' }, unchanged: '*' } });
+
+for (const scenario of stateprint.editCases) {
+  const edit: Promise<import('stateprint').ConcurrentEditReport> = stateprint.concurrentEdit({
+    scenario,
+    async open() { return { text: '', checked: false }; },
+    inspect: editor => ({ name: editor.text, active: editor.checked }),
+    async read() { return { name: 'old', active: false, id: 1 }; },
+    first: { field: 'name', value: 'new', save: (editor, value) => { editor.text = value.toUpperCase(); } },
+    second: { field: 'active', value: true, save: (editor, value) => { editor.checked = value; } },
+  });
+}
+
+const twoFields = {
+  scenario: 'serial:first' as const,
+  open: () => ({}),
+  inspect: () => ({ a: '', b: 1 }),
+  read: () => ({ a: '', b: 1 }),
+  second: { field: 'b' as const, value: 2, save() {} },
+};
+stateprint.concurrentEdit({
+  ...twoFields,
+  // @ts-expect-error Values have to match the persisted field.
+  first: { field: 'a', value: 3, save() {} },
+});
+stateprint.concurrentEdit({
+  ...twoFields,
+  // @ts-expect-error The persisted row has no such field.
+  first: { field: 'missing', value: 3, save() {} },
+});
+
+// The open/read method syntax must infer concrete editor and row types too.
+stateprint.concurrentEdit({
+  scenario: 'stale:first',
+  async open() { return { text: '', checked: false }; },
+  async read() { return { name: 'old', active: false }; },
+  inspect: editor => ({ name: editor.text, active: editor.checked }),
+  first: {
+    field: 'name', value: 'Sam',
+    fill: (editor, value) => {
+      // @ts-expect-error A string is not a boolean.
+      editor.checked = value;
+      editor.text = value;
+    },
+    save() {},
+  },
+  // @ts-expect-error The active field is boolean.
+  second: { field: 'active', value: 'wrong', save() {} },
+});

@@ -1,3 +1,4 @@
+import { concurrentEdit, editCases } from './concurrent.js';
 import { verifyCreation, type CreationCheck, type CreationReport } from './creation.js';
 import {
   verifyMembership,
@@ -103,4 +104,7 @@ async function verify(check: CollectionCheck | UpdateInput) {
   return verifyRemoval(check);
 }
 
-export const stateprint = { verify };
+export const stateprint = { verify, concurrentEdit, editCases };
+
+export { ConcurrentEditError } from './concurrent.js';
+export type { ConcurrentEditCheck, ConcurrentEditReport, EditCase } from './concurrent.js';

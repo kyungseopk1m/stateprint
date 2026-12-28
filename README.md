@@ -39,6 +39,14 @@ Looking for a test to start with? The [experimental Playwright reporter](https:/
 on `main` lists candidate edits inside helpers during a normal test run.
 It is not included in npm 0.3.0.
 
+## Test two edits with your own helpers
+
+Already have a page object or an API reader? On `main`,
+[`stateprint.concurrentEdit`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/concurrent-edit.md)
+runs a pair of edits in either order and checks what each tab loaded and what
+the server kept. Use `stateprint.editCases` to register four independent tests.
+This API is not included in npm 0.3.0.
+
 ## Add a check to an existing Playwright test
 
 Your test selects two documents, calls `await deleteSelected()` and checks

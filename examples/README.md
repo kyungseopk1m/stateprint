@@ -43,7 +43,7 @@ npm run demo:playwright
 ```
 
 One tab changes the city from London to Paris. The other still shows London.
-It saves the name Sam and displays **Profile saved**. All four editor tests should
+It saves the name Sam and displays **Profile saved**. All four tests in `save.spec.mjs` should
 pass. The first three reproduce the overwrite and the last one checks the fix.
 
 1. The toast appears and the name is correct, even though Paris is gone.
@@ -51,9 +51,12 @@ pass. The first three reproduce the overwrite and the last one checks the fix.
 3. Stateprint reports `UNEXPECTED_CHANGE` and names `city`. The report omits the field values.
 4. Sending only the edited name leaves Paris intact.
 
-The third test catches the expected error and prints it. The run should
-end with `6 passed` including the two SQLite tests, or `4 passed` and two
-skips if SQLite is unavailable.
+The [concurrent edit example](./playwright/concurrent.spec.mjs) adds eight
+checks. It runs both orders with fresh and stale tabs against two save
+strategies. The complete run should end with `14 passed` including the two
+SQLite tests, or `12 passed` and two skips if SQLite is unavailable.
+
+The third test in `save.spec.mjs` catches the expected error and prints it.
 
 ```text
 Expected failure (UNEXPECTED_CHANGE)

@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { stateprint, ConcurrentEditError } from 'stateprint';
+
+function fixture(scenario, replace = false) {
+  const row = { text: 'private-old', active: false };
+  const events = [];
+  const tabs = [];
+  const saved = (field) => (tab, value) => {
+    events.push(field);
+    tab[field] = value;
+    if (replace) Object.assign(row, tab);
+    else row[field] = value;
+  };
+  const check = {
+    scenario,
+    read() {
+      events.push('read');
+      return row;
+    },
+    open() {
+      events.push('open');
+      const tab = { ...row };
+      tabs.push(tab);
+      return tab;
+    },
+    inspect(tab) {
+      events.push('inspect');
+      return tab;
+    },
+    first: { field: 'text', value: 'private-new', save: saved('text') },
+    second: { field: 'active', value: true, save: saved('active') },
+    close(tab) {
+      events.push('close' + tabs.indexOf(tab));
+    },
+  };
+  return { check, row, events, tabs };
+}
+
+const run = stateprint.concurrentEdit;
+test('each case checks the initial, intermediate and final state in order', async () => {
+  assert.deepEqual(stateprint.editCases, [
+    'serial:first',
+    'serial:second',
+    'stale:first',
+    'stale:second',
+  ]);
+  for (const scenario of stateprint.editCases) {
+    const { check, events } = fixture(scenario);
+    const order = scenario.endsWith('first') ? ['text', 'active'] : ['active', 'text'];
+    assert.deepEqual(await run(check), { scenario, order, attempts: [1, 1] });
+    const stale = scenario.startsWith('stale');
+    assert.deepEqual(events, [
+      'read',
+      'open',
+      'inspect',
+      ...(stale ? ['open', 'inspect'] : []),
+      order[0],
+      'read',
+      ...(stale ? [] : ['open']),
+      'inspect',
+      order[1],
+      'read',
+      'close1',
+      'close0',
+    ]);
+  }
+});
+
+test('replacing the record loses the earlier field only on stale saves', async () => {
+  for (const scenario of stateprint.editCases) {
+    const { check } = fixture(scenario, true);
+    if (scenario.startsWith('serial')) await run(check);
+    else
+      await assert.rejects(run(check), (error) => {
+        assert.ok(error instanceof ConcurrentEditError);
+        assert.equal(error.code, 'OVERWRITTEN');
+        assert.deepEqual(error.fields, [scenario.endsWith('first') ? 'text' : 'active']);
+        assert.doesNotMatch(error.message + JSON.stringify(error), /private/);
+        return true;
+      });
+  }
+});
+
+test('a stale tab that refreshed itself is inconclusive and must not write', async () => {
+  const { check, events, row } = fixture('stale:first');
+  check.inspect = () => row;
+  await assert.rejects(run(check), { code: 'EDITOR_MISMATCH', fields: ['text'] });
+  assert.ok(!events.includes('active'));
+  assert.deepEqual(events.slice(-2), ['close1', 'close0']);
+});
+
+test('preconditions reject bad input, reused editors and unchanged targets before writes', async () => {
+  for (const [override, reason] of [
+    [{ scenario: 'typo' }, TypeError],
+    [{ unexpected: true }, TypeError],
+    [{ intervalMs: -1 }, RangeError],
+    [{ close: false }, TypeError],
+    [{ read: () => ({ active: true }) }, TypeError],
+    [{ read: () => ({ active: false, text: NaN }) }, TypeError],
+    [{ inspect: () => ({ active: true, text: null }) }, { code: 'EDITOR_MISMATCH', phase: 'open' }],
+    [{ first: { field: 'active', value: true, save() {} } }, TypeError],
+    [{ first: { field: 'text', value: {}, save() {} } }, TypeError],
+    [{ first: { field: 'text', value: 'new', fill: 1, save() {} } }, TypeError],
+    [{ first: { field: 'text', value: 'private-old', save() {} } }, { code: 'ALREADY_MATCHED' }],
+    [{ open: () => null }, TypeError],
+  ]) {
+    const { check, events } = fixture('stale:second');
+    await assert.rejects(run({ ...check, ...override }), reason);
+    assert.ok(!events.includes('active'));
+  }
+  const { check, events, row } = fixture('stale:first');
+  await assert.rejects(run({ ...check, open: () => row }), /distinct editor/);
+  assert.deepEqual(events, ['read', 'inspect', 'close-1']);
+});
+
+test('does not label a failed save or a different replacement as an overwrite', async () => {
+  const { check, events } = fixture('serial:first');
+  check.first.save = () => {};
+  await assert.rejects(run(check), { code: 'FIRST_SAVE_MISMATCH' });
+  assert.deepEqual(events, ['read', 'open', 'inspect', 'read', 'close0']);
+  for (const text of ['private-new', 'third']) {
+    const { check, row } = fixture('stale:first');
+    check.second.save = () => {
+      row.text = text;
+      row.active = text === 'third';
+    };
+    await assert.rejects(run(check), { code: 'SECOND_SAVE_MISMATCH' });
+  }
+});
+
+test('preserves app conflicts and closes both editors even if cleanup fails', async () => {
+  for (const conflict of [true, false]) {
+    const { check } = fixture('stale:second');
+    const error = new Error('Conflict');
+    const closed = [];
+    if (conflict)
+      check.first.save = () => {
+        throw error;
+      };
+    check.close = (tab) => {
+      closed.push(tab);
+      throw new Error('close failed');
+    };
+    await assert.rejects(run(check), (e) => (conflict ? e === error : e.errors.length === 2));
+    assert.equal(closed.length, 2);
+  }
+});
+
+test('polls only persisted reads and confirms each write once', async () => {
+  const { check, events, row } = fixture('stale:first');
+  let reads = 0;
+  const report = await run({
+    ...check,
+    intervalMs: 1,
+    timeoutMs: 2000,
+    confirmAfterMs: 1,
+    read: () => (++reads === 2 ? { ...row, text: 'private-old' } : row),
+  });
+  assert.deepEqual(report.attempts, [3, 2]);
+  assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
+});
+
+test('split input catches a refresh during typing before submitting a stale form', async () => {
+  for (const scenario of stateprint.editCases) {
+    for (const refresh of [false, true]) {
+      const { check, row } = fixture(scenario, true);
+      const writes = [];
+      for (const edit of [check.first, check.second]) {
+        edit.fill = (tab, value) => {
+          if (refresh) Object.assign(tab, row);
+          tab[edit.field] = value;
+        };
+        edit.save = (tab) => {
+          writes.push(edit.field);
+          Object.assign(row, tab);
+        };
+      }
+      if (scenario.startsWith('serial')) await run(check);
+      else if (refresh) {
+        await assert.rejects(run(check), { code: 'EDITOR_MISMATCH', phase: 'filled' });
+        assert.equal(writes.length, 1);
+        continue;
+      } else await assert.rejects(run(check), { code: 'OVERWRITTEN', phase: 'persisted' });
+      assert.equal(writes.length, 2);
+    }
+  }
+});
+
+test('reports a rollback at confirmation without attempting the next save', async () => {
+  const { check, events, row } = fixture('serial:first');
+  let reads = 0;
+  await assert.rejects(
+    run({
+      ...check,
+      confirmAfterMs: 1,
+      read: () => (++reads === 3 ? { ...row, text: 'private-old' } : row),
+    }),
+    { code: 'FIRST_SAVE_MISMATCH', phase: 'confirmation', fields: ['text'] },
+  );
+  assert.ok(!events.includes('active'));
+});
+
+test('malformed snapshots identify the source and field without showing values', async () => {
+  const { check, row } = fixture('serial:first');
+  await assert.rejects(run({ ...check, inspect: () => ({ text: 'private' }) }), {
+    message: 'inspect() at open is missing field "active".',
+  });
+  let reads = 0;
+  await assert.rejects(run({ ...check, read: () => (++reads === 3 ? {} : row) }), {
+    message: 'read() after save 2 is missing field "text".',
+  });
+});

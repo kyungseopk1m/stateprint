@@ -1,0 +1,136 @@
+# Check two edits to the same record
+
+Available on `main`. The npm 0.3.0 release does not include this API. To try it,
+run `npm ci && npm pack` in a Stateprint checkout and install the resulting
+tarball as a dev dependency in your Playwright project.
+
+Use this check when two editors are allowed to change different fields of the
+same record. It tests one specific interleaving at a time. Writes happen in a
+known order, even when both tabs are already open.
+
+## Reuse the helpers from a passing test
+
+Suppose your test already has a disposable `profile` fixture, an editor helper
+and a way to read the saved profile through the API. Keep the fixture and split
+the original save into two operations. Both target values must differ from the
+initial values.
+
+```ts
+import { stateprint } from 'stateprint';
+import { test, openProfile, readProfile, saveName, saveCity } from './fixtures';
+
+for (const scenario of stateprint.editCases) {
+  test(`edit profile ${scenario}`, async ({ context, profile }) => {
+    await stateprint.concurrentEdit({
+      scenario,
+      open: () => openProfile(context, profile.id),
+      inspect: async page => ({
+        name: await page.getByLabel('Name').inputValue(),
+        city: await page.getByLabel('City').inputValue(),
+      }),
+      read: () => readProfile(profile.id),
+      first: { field: 'name', value: 'Sam', save: saveName },
+      second: { field: 'city', value: 'Paris', save: saveCity },
+      close: page => page.close(),
+    });
+  });
+}
+```
+
+The [runnable example](../examples/playwright/concurrent.spec.mjs) starts its
+own local server and demonstrates both a merge and a lost update. From the
+repository root run `npm run demo:playwright` with Chromium installed.
+
+## What each case does
+
+The suffix names the edit that **writes first**. Give every test a fresh record
+including on retries. Each test opens two editors and calls each save once
+unless it stops early. Four passing cases perform eight real saves.
+
+| Case | Open the second tab | Write order |
+| --- | --- | --- |
+| `serial:first` | After the first save is verified | Name then city |
+| `serial:second` | After the first save is verified | City then name |
+| `stale:first` | Before either save | Name then city |
+| `stale:second` | Before either save | City then name |
+
+1. Read the persisted baseline. Open the first editor. In a stale case, open
+   both. Check that the editors loaded the baseline.
+2. Save one field. Read the record and require the first change to persist
+   while the other field stays untouched.
+3. Inspect the second editor before writing. A serial editor must have the
+   new value. A stale editor must still have the old one.
+4. Save the other field and read again. Require both changes to be present.
+
+Check the serial controls before interpreting a stale failure. A failure in
+both modes can mean that the setup or a single save is already broken.
+
+## Callback contract
+
+- `open()` must return a distinct editor object each time. Use the same
+  record ID, and wait for the form to finish loading. Two different wrappers
+  for the same page cannot be detected. Clean up partial opens yourself.
+- `inspect(editor)` returns the two visible values without reloading or
+  refetching the record. `read()` gets the same fields from an independent
+  source such as an API, database or fresh browser context. Normalize both
+  to strings, finite numbers, booleans or null. Only the two named own
+  properties are compared. Other fields are ignored.
+- Each `save(editor, value)` edits its own field and waits for the app to
+  finish. Use an arrow or a bound function for methods that depend on
+  `this`. Neither the reporter nor the TypeScript compiler is required.
+- Optional `close(editor)` runs for every returned editor in reverse order.
+  Playwright can also close pages with its context fixture. Handle cleanup
+  of seeded records separately, including on failure. If the check fails, its
+  error takes precedence over cleanup errors. Otherwise cleanup failures are
+  reported together as an `AggregateError`.
+- For eventually consistent reads, set `timeoutMs` and `intervalMs` on
+  the check. Each save has its own retry window. `confirmAfterMs` requires
+  another matching read after a delay. Only persisted reads after writes
+  are retried. See [timing](guide.md#timing-and-failures).
+
+## Check for refreshes during input
+
+A combined save helper can re-fetch data as the user types. The stale check
+only establishes what the tab held **before** that helper ran. For explicit
+submit buttons, split the input and submission to check again after typing.
+
+```ts
+first: {
+  field: 'name',
+  value: 'Sam',
+  fill: (page, value) => page.getByLabel('Name').fill(value),
+  save: submitProfile,
+},
+```
+
+When an edit supplies `fill`, it must enter the value without submitting.
+Stateprint then calls `inspect` again and checks **both** the new input and
+the value that should still be loaded in the other control. If they differ,
+it stops before calling `save`. Use the combined callback for autosave. No UI
+check can rule out an update between the last inspection and the request.
+
+## Interpret failures
+
+A successful check returns the scenario, field order and read attempt counts
+for the two saves. A `ConcurrentEditError` contains a code, scenario, phase and field
+names. It omits field values. Errors from your own helpers and other Playwright
+output can include values.
+
+| Code | Meaning |
+| --- | --- |
+| `ALREADY_MATCHED` | A target already equaled its baseline. No editor opened. |
+| `EDITOR_MISMATCH` | A tab did not contain the expected values. A live update that refreshed the stale tab can cause this. |
+| `FIRST_SAVE_MISMATCH` | The first change was missing or affected the other field. The second edit was skipped. |
+| `OVERWRITTEN` | The second value persisted and the earlier field returned to its original value. |
+| `SECOND_SAVE_MISMATCH` | The final record differed in another way. |
+
+Use `phase` to distinguish a bad initial value (`baseline`), a newly opened
+form (`open`), a refreshed second tab (`recheck`), a change during input
+(`filled`), and a mismatch on a persisted read (`persisted`) or its later
+confirmation (`confirmation`).
+
+If the application warns of a conflict, have the helper throw a distinct error
+after verifying the prompt. The error propagates. Check the preserved first
+value separately if this is your intended product behavior. Do not force a
+second save through the warning. The library does not decide conflict policy,
+detect all races, or roll back writes.
