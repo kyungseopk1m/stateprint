@@ -23,7 +23,7 @@ test('explore compares isolated orders and emits only observed stale failures', 
     });
   function check(mode, code, extra = '') {
     const input = mode + '.spec.js';
-    const source = `import { test, expect } from 'playwright/test';
+    let source = `import { test, expect } from 'playwright/test';
       import { startProfile } from '../examples/playwright/profile.mjs';
       let server;
       test.beforeEach(async () => { server = await startProfile('${mode}'); });
@@ -37,9 +37,42 @@ test('explore compares isolated orders and emits only observed stale failures', 
         await expect(page.getByRole('status')).toHaveText('Profile saved');
         ${extra}
       });`;
+    if (mode === 'full') {
+      source =
+        source
+          .replace("test('private", "test.describe.serial('editor', () => { test('private")
+          .replace(
+            "await page.getByLabel('Name')",
+            `await page.getByLabel('Name').fill('invalid');
+        await page.reload();
+        await page.getByLabel('Name')`,
+          ) + '});';
+    }
+    if (mode === 'patch') {
+      source = source
+        .replace(
+          'let server;',
+          `let server;
+        async function openProfile(page) {
+          await page.locator('body').evaluate(el => el.setAttribute('data-editor', 'yes'));
+        }`,
+        )
+        .replace(
+          "await page.getByLabel('Name')",
+          `await openProfile(page);
+        const editor = page.locator('body[data-editor]');
+        await editor.getByLabel('Name')`,
+        )
+        .replace("await page.getByLabel('City')", "await editor.getByLabel('City')")
+        .replace("await page.getByRole('button'", "await editor.getByRole('button'");
+    }
     writeFileSync(join(cwd, input), source);
     const args = [cli, 'explore', input, '--run', '--json', '--write'];
+    if (mode === 'patch') args.push('--reopen-helper', 'openProfile');
     if (mode === 'full') {
+      const line =
+        source.split('\n').findIndex((text) => text.includes("fill('private-name')")) + 1;
+      args.push('--edit-line', String(line));
       const ambiguous = run(...args);
       assert.equal(ambiguous.status, 2);
       assert.equal(JSON.parse(ambiguous.stdout).baseline, 'not-run');
@@ -72,8 +105,9 @@ test('explore compares isolated orders and emits only observed stale failures', 
   assert.equal(reproduced.status, 1);
   const report = JSON.parse(reproduced.stdout);
   assert.equal(report.stats.unexpected, 2);
-  for (const spec of report.suites[0].specs)
-    assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
+  const failures = report.suites[0].suites[0].specs;
+  assert.equal(failures.length, 2);
+  for (const spec of failures) assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
 
   assert.ok(check('patch', 0).orders.every((o) => o.stale === 'preserved'));
   assert.ok(check('reject', 2).orders.every((o) => o.stale === 'not-run'));

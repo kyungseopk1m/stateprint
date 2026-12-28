@@ -9,6 +9,8 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --run             Run a trusted test and edit disposable records (explore only)
   --project <name>  Select one Playwright project for exploration
   --config <path>   Playwright configuration for exploration
+  --edit-line <n>   Start at this input line and repeat earlier setup in each probe
+  --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
   --json            Emit the exploration report as JSON
 
 Both commands default to preview. Generate never runs the source.
@@ -31,6 +33,8 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      'edit-line': { type: 'string' },
+      'reopen-helper': { type: 'string' },
       run: { type: 'boolean' },
       json: { type: 'boolean' },
       project: { type: 'string' },
@@ -61,9 +65,27 @@ async function main() {
     if (values.write && !values.run) throw new Error('Explore needs --run to use --write.');
     if (values.run && values['dry-run']) throw new Error('Choose --dry-run or --run.');
     const { explore } = require('./explore.js') as typeof import('./explore.js');
-    return explore(input, values);
+    const line = values['edit-line'];
+    if (line && (!/^[1-9]\d*$/.test(line) || !Number.isSafeInteger(Number(line))))
+      throw new Error('Expected a positive line number for --edit-line.');
+    const helper = values['reopen-helper'];
+    if (helper && values.reopen) throw new Error('Choose --reopen or --reopen-helper.');
+    if (helper && !/^(?:open|show)(?:[A-Z_]\w*)?$/.test(helper))
+      throw new Error('Use the name of an open or show helper.');
+    return explore(input, {
+      ...values,
+      ...(line ? { editLine: Number(line) } : {}),
+      ...(helper ? { reopenHelper: helper } : {}),
+    });
   }
-  if (values.run || values.config || values.project || values.json)
+  if (
+    values.run ||
+    values.config ||
+    values.project ||
+    values.json ||
+    values['edit-line'] ||
+    values['reopen-helper']
+  )
     throw new Error('These options require explore.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');
   const out = generate(readFileSync(input, 'utf8'), values, console.error);

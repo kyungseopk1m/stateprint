@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { generate, titles, type Options } from './generate.js';
+import { generate, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
   project?: string;
@@ -13,7 +13,13 @@ type Flags = Options & {
   json?: boolean;
 };
 type Outcome = 'preserved' | 'overwritten' | 'inconclusive';
-type Candidate = { line: number; fields: number[]; warnings: string[]; reason?: string };
+type Candidate = {
+  line: number;
+  fields: number[];
+  warnings: string[];
+  hint?: Partial<Hint>;
+  reason?: string;
+};
 type Order = { first: number; serial: Outcome; stale: Outcome | 'not-run' };
 type Result = { fields: number[]; orders: Order[]; file?: string };
 
@@ -108,7 +114,7 @@ export async function explore(input: string, options: Flags) {
   const entries = titles(source).filter(
     (t) => options.title === undefined || t.title === options.title,
   );
-  const candidates: Candidate[] = entries.map(({ line, title }) => {
+  const candidates: Candidate[] = entries.map(({ line, title, hints }) => {
     const candidate: Candidate = { line, fields: [], warnings: [] };
     try {
       generate(
@@ -125,6 +131,34 @@ export async function explore(input: string, options: Flags) {
     } catch (error) {
       candidate.reason = error instanceof Error ? error.message : 'Unsupported test.';
     }
+    if (candidate.reason && !options.editLine && hints.length === 1) {
+      const hint = hints[0]!;
+      if (!hint.save || !options.save || hint.save === options.save) {
+        try {
+          generate(source, { ...options, title, ...hint });
+          candidate.hint = hint;
+          if (hint.save) {
+            try {
+              let firstLine: number | undefined;
+              generate(
+                source,
+                { ...options, title, save: hint.save },
+                undefined,
+                undefined,
+                (fields) => {
+                  firstLine = fields[0];
+                },
+              );
+              if (firstLine === hint.editLine) candidate.hint = { save: hint.save };
+            } catch {
+              // Earlier actions still require explicit selection.
+            }
+          }
+        } catch {
+          // Keep the original reason when more than a start line or save helper is needed.
+        }
+      }
+    }
     return candidate;
   });
   const eligible = candidates.filter((c) => !c.reason);
@@ -140,6 +174,16 @@ export async function explore(input: string, options: Flags) {
         console.log(
           'Line ' + c.line + ': ' + (c.reason ?? 'eligible, input lines ' + c.fields.join(', ')),
         );
+      for (const { line, hint } of candidates) {
+        if (hint)
+          console.log(
+            'Line ' +
+              line +
+              ': inspect earlier steps before trying' +
+              (hint.editLine ? ' --edit-line ' + hint.editLine : '') +
+              (hint.save ? ' --save ' + hint.save : ''),
+          );
+      }
       for (const c of candidates)
         for (const warning of c.warnings) console.log('Line ' + c.line + ': ' + warning);
       for (const issue of issues) console.log(issue.stage + ': ' + issue.reason);
@@ -167,6 +211,8 @@ export async function explore(input: string, options: Flags) {
   if (eligible.length !== 1)
     throw new Error('Select one eligible test with --title before running.');
   const target = eligible[0]!;
+  if (!options.json && (options.reopenHelper || options.editLine))
+    for (const warning of target.warnings) console.error(warning);
   const selected = { ...options, title: entries[candidates.indexOf(target)]!.title };
   const pairs: [number, number][] = [];
   for (let a = 0; a < target.fields.length; a++)

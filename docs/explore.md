@@ -68,6 +68,64 @@ updates. The CLI stops a child after three minutes. Setup and server startup
 can dominate runtime. Temporary specs are written beside the source and
 removed after each probe. Abrupt termination may require manual cleanup.
 
+## Reuse a test that does more than edit
+
+An input validation test might try two invalid values before submitting a
+valid pair. Preview can suggest a starting line and an existing save helper.
+
+```text
+Line 12: inspect earlier steps before trying --edit-line 28 --save saveSettings
+```
+
+A suggestion leaves the test unsupported until you choose the options.
+If the save helper alone selects the same inputs, the hint omits the line number.
+In JSON the suggestion appears as `candidates[].hint`. The CLI looks for a single group
+of consecutive inputs followed by a click or a named save helper and checks
+that it can generate the probe. It cannot tell whether the earlier steps are
+safe to repeat. Review the entire test and preview again.
+
+```sh
+npx stateprint explore tests/settings.spec.ts --edit-line 28 --save saveSettings
+```
+
+Use the line where the first awaited `fill`, `check` or `uncheck` call starts
+inside the test body. **Every probe repeats the preceding setup, including
+any earlier submissions.** Recheck the line after editing the file. Earlier failed
+submissions must leave the editor showing the same values as a freshly opened tab. Avoid
+flows that create external resources or send messages. When both initial
+values are empty, pass a visible loaded-state marker with `--ready`.
+
+The explorer follows local locator aliases across tabs.
+
+```ts
+const form = page.locator('form').first();
+const name = form.getByLabel('Name');
+await name.fill('Sam');
+await form.getByLabel('City').fill('Oslo');
+await form.getByRole('button', { name: 'Save' }).click();
+```
+
+Use literal selectors and simple options. A custom fixture returning a
+locator, or a filter that captures another locator, can keep a reference to
+the original tab. Use `concurrentEdit` for those cases.
+
+If the URL loads a list and the test already calls `await openEditor(page)`
+to open a dialog, try `--reopen-helper openEditor`. Stateprint repeats that
+call with the new tab after navigation, including every read. The helper
+must be called once before the selected inputs and take only the page.
+Use a name beginning with open or show, such as `showDetails`. Check
+that it always selects the same record, even after a rename. A helper that
+creates, changes or submits data is unsafe here. Choose either this option
+or `--reopen`.
+
+The explorer ignores page setup in other tests removed from a probe. Setup
+in the selected test or shared hooks can still block exploration. When
+writing two failing orders from a `test.describe.serial` group, the generated
+file uses `test.describe` for that group so a failure does not skip the other
+order. Run with one worker and a fresh record per test. If project settings
+or `test.describe.configure` still enforce serial execution, run each order
+separately with `--grep "0 stale"` and `--grep "1 stale"`.
+
 ## Read the result
 
 | Exit | Meaning |

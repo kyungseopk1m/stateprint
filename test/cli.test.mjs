@@ -237,17 +237,30 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const input = source.replace('@playwright/test', 'playwright/test');
   const mixed = input.replace("await city.fill('Oslo')", 'await city.uncheck()');
-  const files = [input, mixed, input, mixed, input, mixed].map((text, i) => {
+  const typed =
+    "async function openEditor(page: import('playwright/test').Page) {}\n" +
+    input.replace(
+      'const city = page.',
+      "await openEditor(page); const form = page.locator('form'); const city = form.",
+    );
+  const files = [input, mixed, input, mixed, input, mixed, typed].map((text, i) => {
     const file = join(dir, 'example' + i + '.ts');
     writeFileSync(
       file,
       i < 2
         ? generate(text, {})
-        : generate(text, { explore: true }, undefined, {
-            indices: [0, 1],
-            cases: [{ first: 0, stale: true }],
-            record: i < 4,
-          }),
+        : generate(
+            text,
+            i === 6
+              ? { explore: true, reopenHelper: 'openEditor', editLine: 6 }
+              : { explore: true },
+            undefined,
+            {
+              indices: [0, 1],
+              cases: [{ first: 0, stale: true }],
+              record: i < 4,
+            },
+          ),
     );
     return file;
   });
@@ -333,4 +346,178 @@ test('explore rebinds a local locator factory and an explicitly selected save he
   assert.throws(() =>
     generate(input.replace('commit(page, user)', 'commit(page, getUser())'), options),
   );
+});
+
+test('explore resolves constant locator chains on the tab being edited', () => {
+  const scoped = source
+    .replace(
+      'const city = page.',
+      "const root = page.locator('main'); const form = root.getByRole('form').first(); const city = form.",
+    )
+    .replace("page.locator('#name')", "form.locator('#name')")
+    .replace("page.getByRole('button'", "form.getByRole('button'");
+  const options = { explore: true };
+  assert.throws(() => generate(scoped, {}));
+  const text = generate(scoped, options);
+  assert.match(
+    text,
+    /spSave = async .*page\.locator\('main'\)\.getByRole\('form'\)\.first\(\)\.getByRole\('button'/,
+  );
+  assert.match(text, /spFields = .*first\(\)\.getByLabel\('City'\)/);
+  for (const bad of [
+    "other.locator('main')",
+    'page.locator(dynamic())',
+    "page.locator('main').filter({has: inner})",
+    'form',
+    "page.evaluate('main')",
+    "page.locator('#password')",
+  ]) {
+    assert.throws(() => generate(scoped.replace("page.locator('main')", bad), options));
+  }
+});
+
+test('only removed tests can contain unrelated per-page setup', () => {
+  const hook = "await page.route('/data', handler);";
+  const sibling = "test('second', async ({page}) => {" + hook + '});';
+  const group =
+    "test.describe.serial('profiles',()=>{" +
+    source.slice(source.indexOf('test(')) +
+    sibling +
+    '});';
+  const options = { explore: true, title: 'edit' };
+  assert.doesNotMatch(generate(group, options), /route|second'/);
+  assert.throws(() => generate(source + sibling, { title: 'edit' }), /page-specific/);
+  assert.throws(
+    () => generate(group.replace('await page.goto', hook + 'await page.goto'), options),
+    /page-specific/,
+  );
+  assert.throws(
+    () => generate('test.beforeEach(async ({page})=>{' + hook + '});' + group, options),
+    /page-specific/,
+  );
+  assert.throws(
+    () => generate('async function configure(page){' + hook + '}' + group, options),
+    /page-specific/,
+  );
+});
+
+test('explore suggests a later edit but requires opt-in before repeating setup', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stateprint-hint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'user.spec.ts');
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = (...args) =>
+    spawnSync(process.execPath, [cli, 'explore', file, '--json', ...args], { encoding: 'utf8' });
+  const edited = source
+    .replace(
+      'const city',
+      "await page.locator('#name').fill('Bad value'); await saveProfile(page);\n  const city",
+    )
+    .replace("page.getByRole('button', { name: 'Save' }).click()", 'saveProfile(page)');
+  writeFileSync(file, edited);
+  const report = JSON.parse(run('--run').stdout);
+  assert.equal(report.status, 'unsupported');
+  assert.equal(report.baseline, 'not-run');
+  assert.deepEqual(report.candidates[0].hint, { editLine: 6, save: 'saveProfile' });
+  assert.doesNotMatch(JSON.stringify(report), /Bad value|#name/);
+  assert.equal(run('--edit-line', '6').status, 2);
+  assert.equal(run('--edit-line', '6', '--save', 'saveProfile').status, 0);
+  assert.equal(run('--edit-line', '3', '--save', 'saveProfile').status, 2);
+  for (const line of ['0', '1.5', '-1', '1e1', '9007199254740992']) {
+    assert.match(run('--edit-line=' + line).stderr, /positive line/);
+  }
+  assert.equal(run('--reopen-helper', 'submit').status, 1);
+  for (const option of ['--edit-line=', '--reopen-helper='])
+    assert.match(run(option).stderr, /cannot be empty/);
+  assert.equal(run('--reopen-helper', 'openA', '--reopen', 'Edit').status, 1);
+  const options = { explore: true, editLine: 6, save: 'saveProfile' };
+  assert.match(generate(edited, options), /Bad value/);
+  writeFileSync(
+    file,
+    source.replace("page.getByRole('button', { name: 'Save' }).click()", 'saveProfile(page)'),
+  );
+  assert.deepEqual(JSON.parse(run().stdout).candidates[0].hint, { save: 'saveProfile' });
+  assert.throws(() => generate(edited.replace('#name', '#password'), options), /sensitive/);
+  assert.throws(() => generate(edited.replace('/profile', '/profile/new'), options));
+  assert.throws(() => generate(edited.replace("fill('Sam');\n", "fill('Sam');"), options));
+});
+
+test('reopening repeats exactly one named helper on a fresh tab', () => {
+  const setup = 'await openEditor(page);';
+  const input = source.replace('const city', setup + ' const city');
+  const options = { explore: true, reopenHelper: 'openEditor' };
+  const code = generate(input, options);
+  assert.match(code, /await tab.goto\(spURL\);\s*await openEditor\(tab\);/);
+  for (const invalid of [
+    source,
+    source.replace('await removeFixture();', setup),
+    input.replace(setup, setup + setup),
+    input.replace(setup, 'await openEditor(page, user);'),
+  ])
+    assert.throws(() => generate(invalid, options), /reopen helper/);
+});
+
+test('a parent locator cannot turn a preview into a save or supply a page-bound helper argument', () => {
+  const options = { explore: true };
+  const input = source
+    .replace(
+      'const city',
+      "const form = page.locator('#update-form'); const button = form.getByText('Preview'); const city",
+    )
+    .replace("page.getByRole('button', { name: 'Save' })", 'button');
+  assert.throws(() => generate(input, options));
+  assert.throws(() => generate(input, { ...options, save: 'update' }));
+  assert.throws(() =>
+    generate(
+      input.replace("getByText('Preview')", "getByRole('combobox', {name:'Save'})"),
+      options,
+    ),
+  );
+  const helper = input.replace('button.click()', 'saveProfile(page, button)');
+  assert.throws(() => generate(helper, { ...options, save: 'saveProfile' }));
+});
+
+test('explore can reuse a dialog opener around one test step', () => {
+  const spec = source
+    .replace("const city = page.getByLabel('City');", "await test.step('edit', async () => {")
+    .replace('city.fill', "page.getByLabel('City').fill")
+    .replace('await expect(city)', '}); await expect(city)');
+  for (const at of ['await test.step', 'await page.locator']) {
+    const text = generate(spec.replace(at, 'await openDialog(page); ' + at), {
+      explore: true,
+      reopenHelper: 'openDialog',
+    });
+    assert.match(text, /await openDialog\(tab\);/);
+  }
+});
+
+test('a helper hint keeps the line when omitting it selects earlier invalid inputs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stateprint-hint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'validation.spec.ts');
+  writeFileSync(
+    file,
+    `import {test, expect} from 'playwright/test';
+test('edit',async ({page})=>{
+ await page.goto('/demo');
+ await page.getByLabel('Name').click();
+ await page.getByLabel('Name').fill('bad');
+ await page.getByLabel('City').click();
+ await page.getByLabel('City').fill('bad');
+ await saveProfile(page);
+ await page.getByLabel('Name').fill('Sam');
+ await page.getByLabel('City').fill('Oslo');
+ await saveProfile(page);
+});
+`,
+  );
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = (...args) =>
+    JSON.parse(
+      spawnSync(process.execPath, [cli, 'explore', file, '--json', ...args], { encoding: 'utf8' })
+        .stdout,
+    ).candidates[0];
+  assert.deepEqual(run().hint, { editLine: 9, save: 'saveProfile' });
+  assert.deepEqual(run('--save', 'saveProfile').fields, [5, 7]);
+  assert.deepEqual(run('--save', 'saveProfile', '--edit-line', '9').fields, [9, 10]);
 });

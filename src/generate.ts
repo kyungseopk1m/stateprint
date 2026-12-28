@@ -21,6 +21,8 @@ const ts = compiler();
 
 export type Options = {
   explore?: boolean;
+  editLine?: number;
+  reopenHelper?: string;
   ready?: string;
   reopen?: string;
   title?: string;
@@ -74,7 +76,85 @@ function role(call: TS.CallExpression | undefined, kind: string) {
     return target;
 }
 
-function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expression>): Pair {
+// Inline only locator chains whose arguments are independent of the original tab.
+// In particular, a nested locator in filter({ has }) would keep its old page.
+function scopedLocator(expr: TS.Expression, locals: Map<string, TS.Expression>) {
+  const seen = new Set<string>();
+  function simple(n: TS.Node): boolean {
+    if (ts.isObjectLiteralExpression(n))
+      return n.properties.every(
+        (p) =>
+          ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && simple(p.initializer),
+      );
+    return (
+      ts.isStringLiteralLike(n) ||
+      ts.isNumericLiteral(n) ||
+      ts.isRegularExpressionLiteral(n) ||
+      n.kind === ts.SyntaxKind.TrueKeyword ||
+      n.kind === ts.SyntaxKind.FalseKeyword
+    );
+  }
+  function resolve(n: TS.Expression): string | undefined {
+    if (ts.isIdentifier(n)) {
+      if (n.text === 'page') return 'page';
+      const initializer = locals.get(n.text);
+      if (!initializer || seen.has(n.text)) return;
+      seen.add(n.text);
+      return resolve(initializer);
+    }
+    if (
+      !ts.isCallExpression(n) ||
+      !ts.isPropertyAccessExpression(n.expression) ||
+      !/^(?:locator|getBy(?:Role|Label|TestId|Text|Placeholder|Title|AltText)|first|last|nth|filter)$/.test(
+        n.expression.name.text,
+      ) ||
+      !n.arguments.every(simple)
+    )
+      return;
+    const parent = n.expression.expression;
+    const base = resolve(parent);
+    if (base) return base + n.getText().slice(parent.getWidth());
+  }
+  const value = resolve(expr);
+  return value && value !== 'page' ? value : '';
+}
+
+// Match the actual button, never a parent like #update-form.
+function actionTarget(expr: TS.Expression, locals: Map<string, TS.Expression>) {
+  const seen = new Set<string>();
+  let current: TS.Expression | undefined = expr;
+  while (current) {
+    if (ts.isIdentifier(current) && !seen.has(current.text)) {
+      seen.add(current.text);
+      current = locals.get(current.text);
+    } else if (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
+      if (!['first', 'last', 'nth'].includes(current.expression.name.text)) return current;
+      current = current.expression.expression;
+    } else break;
+  }
+}
+
+function usesPage(
+  node: TS.Node,
+  locals: Map<string, TS.Expression>,
+  seen = new Set<string>(),
+): boolean {
+  if (ts.isIdentifier(node)) {
+    if (node.text === 'page') return true;
+    const value = locals.get(node.text);
+    if (!value || seen.has(node.text)) return false;
+    seen.add(node.text);
+    return usesPage(value, locals, seen);
+  }
+  return !!ts.forEachChild(node, (child) => usesPage(child, locals, seen) || undefined);
+}
+
+function pair(
+  body: TS.Block,
+  options: Options,
+  outer?: Map<string, TS.Expression>,
+  setupCalls = { reopen: 0 },
+): Pair {
   const lines = body.statements;
   const locals = new Map(outer);
   const edits: Edit[] = [];
@@ -112,6 +192,8 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
       )
         return target.getText();
     }
+    if (options.explore && target && !/^page\s*\./.test(target.getText()))
+      return scopedLocator(expr, locals);
     return target && /^page\s*\./.test(target.getText()) ? target.getText() : '';
   }
 
@@ -143,13 +225,42 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
   function setup(end: number) {
     const prefix = file.text.slice(body.getStart() + 1, end);
     if (
-      /\.(click|fill|press|check|uncheck|selectOption)\s*\(/.test(prefix) ||
+      (!options.editLine && /\.(click|fill|press|check|uncheck|selectOption)\s*\(/.test(prefix)) ||
       /\/(create|new|register|signup)\b/i.test(prefix)
     )
       throw new Error('Open an existing editor by URL without earlier form actions.');
+    if (options.editLine && sensitive.test(prefix))
+      throw new Error('Select a test without sensitive setup before the edit.');
+    if (options.reopenHelper) {
+      const matches = lines.filter((s) => {
+        const call = awaited(s);
+        return (
+          call &&
+          s.end <= end &&
+          ts.isIdentifier(call.expression) &&
+          call.expression.text === options.reopenHelper &&
+          call.arguments.length === 1 &&
+          call.arguments[0]?.getText() === 'page'
+        );
+      });
+      setupCalls.reopen += matches.length;
+    }
     return prefix;
   }
 
+  let offset = 0;
+  if (options.editLine) {
+    const matches = lines
+      .map((s, i) => ({ call: awaited(s), i }))
+      .filter(
+        ({ call }) =>
+          call &&
+          ['fill', 'check', 'uncheck'].includes(method(call) ?? '') &&
+          file.getLineAndCharacterOfPosition(call.getStart()).line + 1 === options.editLine,
+      );
+    if (matches.length !== 1) throw new Error('Choose one top-level input with --edit-line.');
+    offset = matches[0]!.i;
+  }
   for (const [i, line] of lines.entries()) {
     if (ts.isVariableStatement(line) && line.declarationList.flags & ts.NodeFlags.Const) {
       for (const d of line.declarationList.declarations) {
@@ -160,6 +271,7 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
       if (start >= 0) moved.push(line.getText() + '\n');
       continue;
     }
+    if (i < offset) continue;
     const call = awaited(line);
     const action = method(call);
     if (start < 0 && call?.expression.getText() === 'test.step') {
@@ -178,7 +290,7 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
         )
       )
         throw new Error('Use one simple async edit step without local declarations or cleanup.');
-      const inner = pair(fn.body, options, locals);
+      const inner = pair(fn.body, options, locals, setupCalls);
       return { ...inner, prefix: setup(line.getStart()) + inner.prefix };
     }
     if (call && (action === 'fill' || action === 'check' || action === 'uncheck')) {
@@ -227,7 +339,7 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
           call.arguments.length === 2 &&
           ts.isIdentifier(call.arguments[1]!) &&
           locals.has(call.arguments[1]!.getText()) &&
-          !/\bpage\b/.test(locals.get(call.arguments[1]!.getText())!.getText())));
+          !usesPage(call.arguments[1]!, locals)));
     if (helper || action === 'click') {
       let click = line.getText();
       if (!helper) {
@@ -241,10 +353,21 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
         }
         if (role(call, 'option') && role(awaited(lines[i - 1]), 'combobox')) continue;
         if (role(call, 'option') || role(call, 'combobox')) break;
+        const target = options.explore && !direct ? actionTarget(base, locals) : undefined;
+        if (
+          target &&
+          method(target) === 'getByRole' &&
+          ['option', 'combobox'].includes(literal(target.arguments[0]) ?? '')
+        )
+          break;
+        const control =
+          options.explore && !direct
+            ? (target?.arguments.map((a) => a.getText()).join(' ') ?? '')
+            : label;
         if (
           !(options.save
-            ? label.includes(options.save)
-            : /save|update|apply|submit/i.test(label) ||
+            ? control.includes(options.save)
+            : /save|update|apply|submit/i.test(control) ||
               /^save(?:Btn|Button)$/i.test(base.getText()))
         ) {
           const config = role(call, 'button')?.arguments[1];
@@ -301,14 +424,49 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
   );
 }
 
+export type Hint = { editLine: number; save?: string };
+
+// A hint never authorizes a run. Only suggest the start of a complete group,
+// then let the regular generator validate the option combination.
+function groups(fn?: TS.Expression) {
+  const found: Hint[] = [];
+  if (!fn || !ts.isArrowFunction(fn) || !ts.isBlock(fn.body)) return found;
+  let start = 0;
+  let count = 0;
+  for (const stmt of fn.body.statements) {
+    const call = awaited(stmt);
+    if (call && ['fill', 'check', 'uncheck'].includes(method(call) ?? '')) {
+      if (!count)
+        start = call.getSourceFile().getLineAndCharacterOfPosition(call.getStart()).line + 1;
+      count++;
+      continue;
+    }
+    if (call && count >= 2 && count <= 4) {
+      if (method(call) === 'click') found.push({ editLine: start });
+      else if (
+        ts.isIdentifier(call.expression) &&
+        /^save[A-Z]\w*$/.test(call.expression.text) &&
+        !sensitive.test(call.expression.text)
+      )
+        found.push({ editLine: start, save: call.expression.text });
+    }
+    count = 0;
+  }
+  return found;
+}
+
 export function titles(source: string) {
   const file = parse(source);
-  const entries: { title: string; line: number }[] = [];
+  const entries: { title: string; line: number; hints: Hint[] }[] = [];
   function visit(node: TS.Node) {
     if (ts.isCallExpression(node) && node.expression.getText() === 'test') {
       const title = literal(node.arguments[0]);
       if (title)
-        entries.push({ title, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+        entries.push({
+          title,
+          line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+          hints: groups(node.arguments.at(-1)),
+        });
     }
     ts.forEachChild(node, visit);
   }
@@ -331,11 +489,12 @@ export function generate(
 ) {
   const file = parse(source);
   const tests: TS.CallExpression[] = [];
+  const pageSetup: TS.CallExpression[] = [];
   function visit(node: TS.Node) {
     if (ts.isCallExpression(node)) {
       const name = node.expression.getText();
       if (/^page\.(route|routeFromHAR|setExtraHTTPHeaders|on|once|addInitScript)$/.test(name))
-        throw new Error('New tabs cannot inherit page-specific setup.');
+        pageSetup.push(node);
       if (
         /^(?:it|specify|\w+Test)(?:\.|$)/.test(name) &&
         literal(node.arguments[0]) !== undefined &&
@@ -345,6 +504,7 @@ export function generate(
       if (name === 'test') tests.push(node);
       else if (
         name.startsWith('test.') &&
+        !(options.explore && name === 'test.describe.serial') &&
         !/^test\.(setTimeout|step|describe|beforeAll|afterAll|beforeEach|afterEach|use|describe\.configure)$/.test(
           name,
         )
@@ -360,6 +520,15 @@ export function generate(
   if (matches.length !== 1)
     throw new Error('Select one test by its exact literal title with --title.');
   const target = matches[0]!;
+  // Only other test bodies are removed. Hooks and shared helpers still apply.
+  for (const setup of pageSetup) {
+    if (
+      options.explore &&
+      tests.some((other) => other !== target && other.pos < setup.pos && setup.end < other.end)
+    )
+      continue;
+    throw new Error('New tabs cannot inherit page-specific setup.');
+  }
   const title = literal(target.arguments[0]);
   const fn = target.arguments.at(-1);
   if (
@@ -387,11 +556,22 @@ export function generate(
   if (
     options.explore &&
     (/^(?:should )?(?:publish|new|add|create|register|sign up)\b/i.test(title.trim()) ||
-      /\b(?:publishes|creates|registers)\b/i.test(title) ||
+      (/\b(?:publishes|creates|registers)\b/i.test(title) &&
+        !(options.editLine && /\bedits?\b/i.test(title))) ||
       /\.goto\([^)]*\.new[A-Z]|['"-](?:submit|create)-new-/.test(fn.body.getText()))
   )
     throw new Error('Choose an existing record, not a new or published item.');
-  const plan = pair(fn.body, options);
+  const setupCalls = { reopen: 0 };
+  const plan = pair(fn.body, options, undefined, setupCalls);
+  if (options.reopenHelper && setupCalls.reopen !== 1)
+    throw new Error('Expected one awaited reopen helper called with page before the inputs.');
+  if (options.editLine)
+    warn?.(
+      'Each probe repeats every setup step before the selected input, including earlier submissions.',
+    );
+  if (options.reopenHelper) {
+    warn?.('New tabs repeat the selected helper. Verify it only opens the same record.');
+  }
   inspect?.(plan.edits.map((edit) => edit.line));
   plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
@@ -433,22 +613,31 @@ export function generate(
   }
   if (
     !options.reopen &&
+    !options.reopenHelper &&
     /page\.reload\(\)\s*;?\s*await page\.getByRole\(['"]button['"]/.test(fn.body.getText())
   )
     throw new Error('This editor needs a button after reload. Use --reopen with its exact name.');
   const replacement = render(header, plan, options, probe);
-  let output = source;
-  for (const t of tests.reverse()) {
+  const changes: { node: TS.Node; text: string }[] = [];
+  // A serial group skips its second test on the very failure we want to reproduce.
+  // Only change the enclosing group in the emitted, isolated regression file.
+  if (probe && !probe.record && probe.cases.length > 1) {
+    for (let node: TS.Node | undefined = target.parent; node; node = node.parent) {
+      if (ts.isCallExpression(node) && node.expression.getText() === 'test.describe.serial')
+        changes.push({ node: node.expression, text: 'test.describe' });
+    }
+  }
+  for (const t of tests) {
     if (
       !ts.isExpressionStatement(t.parent) ||
       !(ts.isBlock(t.parent.parent) || ts.isSourceFile(t.parent.parent))
     )
       throw new Error('Unsupported test nesting.');
-    output =
-      output.slice(0, t.parent.getStart()) +
-      (t === target ? replacement : '') +
-      output.slice(t.parent.end);
+    changes.push({ node: t.parent, text: t === target ? replacement : '' });
   }
+  let output = source;
+  for (const { node, text } of changes.sort((a, b) => b.node.getStart() - a.node.getStart()))
+    output = output.slice(0, node.getStart()) + text + output.slice(node.end);
   parse(output);
   const note = probe
     ? 'Only the selected pair is exercised. Other changes are omitted.'
@@ -463,7 +652,12 @@ export function generate(
   );
 }
 
-function render(header: string, plan: Pair, { reopen, ready }: Options, probe?: Probe) {
+function render(
+  header: string,
+  plan: Pair,
+  { reopen, ready, reopenHelper }: Options,
+  probe?: Probe,
+) {
   const readiness = ready
     ? 'await page.locator(' + JSON.stringify(ready) + ').waitFor({ state: "visible" });'
     : '';
@@ -501,7 +695,7 @@ function render(header: string, plan: Pair, { reopen, ready }: Options, probe?: 
       const spOpen = async () => {
         const tab = await page.context().newPage();
         try {
-          await tab.goto(spURL);${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
+          await tab.goto(spURL);${reopenHelper ? '\n          await ' + reopenHelper + '(tab);' : ''}${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
           await spReveal(tab);
           return tab;
         } catch (error) {
