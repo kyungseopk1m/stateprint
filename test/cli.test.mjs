@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generate } from '../dist/generate.js';
+import { readOptions } from '../dist/read-helper.js';
 
 const source = `import { test, expect } from '@playwright/test';
 test('edit', async ({ page }) => {
@@ -243,7 +244,10 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
       'const city = page.',
       "await openEditor(page); const form = page.locator('form'); const city = form.",
     );
-  const files = [input, mixed, input, mixed, input, mixed, typed].map((text, i) => {
+  const stored =
+    "const fetchRow = (request: import('playwright/test').APIRequestContext) => request.get('/profile');\n" +
+    mixed.replace('{ page }', '{ page, request }');
+  const files = [input, mixed, input, mixed, input, mixed, typed, stored].map((text, i) => {
     const file = join(dir, 'example' + i + '.ts');
     writeFileSync(
       file,
@@ -253,7 +257,9 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
             text,
             i === 6
               ? { explore: true, reopenHelper: 'openEditor', editLine: 6 }
-              : { explore: true },
+              : i === 7
+                ? { explore: true, reader: readOptions('fetchRow', 'name,enabled', 'request') }
+                : { explore: true },
             undefined,
             {
               indices: [0, 1],

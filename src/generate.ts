@@ -1,3 +1,4 @@
+import { validateReader, type ReadHelper } from './read-helper.js';
 import type TS from 'typescript';
 
 function compiler(): typeof TS {
@@ -21,6 +22,7 @@ const ts = compiler();
 
 export type Options = {
   explore?: boolean;
+  reader?: ReadHelper;
   editLine?: number;
   reopenHelper?: string;
   ready?: string;
@@ -572,6 +574,10 @@ export function generate(
   if (options.reopenHelper) {
     warn?.('New tabs repeat the selected helper. Verify it only opens the same record.');
   }
+  if (options.reader) {
+    validateReader(ts, options.reader, fn, plan.prefix, plan.edits.length);
+    if (!options.reader.id) warn?.('Verify the read helper selects the same record or supply --read-id.');
+  }
   inspect?.(plan.edits.map((edit) => edit.line));
   plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
@@ -655,7 +661,7 @@ export function generate(
 function render(
   header: string,
   plan: Pair,
-  { reopen, ready, reopenHelper }: Options,
+  { reopen, ready, reopenHelper, reader }: Options,
   probe?: Probe,
 ) {
   const readiness = ready
@@ -704,7 +710,7 @@ function render(
         }
       };
 `;
-  if (probe) return common + exploreBody(plan, probe, !!ready);
+  if (probe) return common + exploreBody(plan, probe, !!ready, reader);
   return (
     common +
     `      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
@@ -768,7 +774,23 @@ function render(
   );
 }
 
-function exploreBody(plan: Pair, probe: Probe, ready: boolean) {
+function exploreBody(plan: Pair, probe: Probe, ready: boolean, reader?: ReadHelper) {
+  let read = `async () => {
+            const tab = await spOpen();
+            try { return await spInspect(tab); }
+            finally { await tab.close(); }
+          }`;
+  if (reader) {
+    const fields = probe.indices.map((index) => reader.fields[index]);
+    const checks = plan.edits.map((edit) => edit.toggle);
+    const identity = reader.id
+      ? `\n            id: { path: ${JSON.stringify(reader.id.path)}, value: ${reader.id.expected} },`
+      : '';
+    read = `spReader(() => ${reader.helper}(${reader.args.join(', ')}), {
+            fields: ${JSON.stringify(fields)},
+            checkboxes: ${JSON.stringify(checks)},${identity}
+          })`;
+  }
   const marker = (text: string) =>
     probe.record
       ? `test.info().annotations.push({type: 'stateprint', description: '${text}'});`
@@ -776,8 +798,8 @@ function exploreBody(plan: Pair, probe: Probe, ready: boolean) {
   return `      try {
         if (spChanges[0] === undefined || spChanges[1] === undefined)
           throw new Error('Expected two target values');
-        const { stateprint } = await import('stateprint');
-        if (!stateprint.concurrentEdit) throw new Error('Missing stateprint.concurrentEdit');
+        const { stateprint${reader ? ', storedPairReader: spReader' : ''} } = await import('stateprint');
+        if (!stateprint.concurrentEdit) throw new Error('Missing stateprint.concurrentEdit');${reader ? "\n        if (typeof spReader !== 'function') throw new Error('Missing stateprint.storedPairReader');" : ''}
         let spInitial = true;
         const spInspect = async (tab = page) => {
           let values = await spRead(tab);
@@ -804,11 +826,7 @@ function exploreBody(plan: Pair, probe: Probe, ready: boolean) {
             return spOriginal;
           },
           inspect: spInspect,
-          read: async () => {
-            const tab = await spOpen();
-            try { return await spInspect(tab); }
-            finally { await tab.close(); }
-          },
+          read: ${read},
           first: { field: 'field1', value: spChanges[0], fill: (tab = page) => spFill(tab, 0), save: spSave },
           second: { field: 'field2', value: spChanges[1], fill: (tab = page) => spFill(tab, 1), save: spSave },
           close: async (tab = page) => { if (tab !== spOriginal) await tab.close(); },
@@ -820,7 +838,8 @@ function exploreBody(plan: Pair, probe: Probe, ready: boolean) {
         probe.record
           ? ` catch (error) {
         const { ConcurrentEditError } = await import('stateprint');
-        if (!(error instanceof ConcurrentEditError) || error.code !== 'OVERWRITTEN' ||
+        if (typeof ConcurrentEditError !== 'function' || !(error instanceof ConcurrentEditError) ||
+            error.code !== 'OVERWRITTEN' ||
             error.phase !== 'persisted' || error.fields[0] !== (spFirst ? 'field2' : 'field1')) throw error;
         ${marker('overwritten')}
       }`

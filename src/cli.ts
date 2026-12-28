@@ -11,6 +11,10 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --config <path>   Playwright configuration for exploration
   --edit-line <n>   Start at this input line and repeat earlier setup in each probe
   --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
+  --read-helper <name>    Read persisted values with an existing helper (explore only)
+  --read-fields <paths>   Comma-separated result paths in input order
+  --read-args <names>     Comma-separated arguments (default page, or none)
+  --read-id <path=name>   Require the returned record ID to match a setup value
   --json            Emit the exploration report as JSON
 
 Both commands default to preview. Generate never runs the source.
@@ -34,6 +38,10 @@ async function main() {
     allowPositionals: true,
     options: {
       'edit-line': { type: 'string' },
+      'read-helper': { type: 'string' },
+      'read-fields': { type: 'string' },
+      'read-args': { type: 'string' },
+      'read-id': { type: 'string' },
       'reopen-helper': { type: 'string' },
       run: { type: 'boolean' },
       json: { type: 'boolean' },
@@ -72,7 +80,12 @@ async function main() {
     if (helper && values.reopen) throw new Error('Choose --reopen or --reopen-helper.');
     if (helper && !/^(?:open|show)(?:[A-Z_]\w*)?$/.test(helper))
       throw new Error('Use the name of an open or show helper.');
+    const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
+    const reader = readOptions(
+      values['read-helper'], values['read-fields'], values['read-args'], values['read-id'],
+    );
     return explore(input, {
+      ...(reader ? { reader } : {}),
       ...values,
       ...(line ? { editLine: Number(line) } : {}),
       ...(helper ? { reopenHelper: helper } : {}),
@@ -84,7 +97,11 @@ async function main() {
     values.project ||
     values.json ||
     values['edit-line'] ||
-    values['reopen-helper']
+    values['reopen-helper'] ||
+    values['read-helper'] ||
+    values['read-args'] ||
+    values['read-fields'] ||
+    values['read-id']
   )
     throw new Error('These options require explore.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');

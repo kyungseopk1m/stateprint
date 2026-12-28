@@ -50,12 +50,12 @@ skipped, so prepare any dependent setup first.
 
 1. Run the unchanged test once. A failure, skip or ambiguous selection stops
    exploration. The reporter's observation of nested actions is informational.
-2. For each field pair, change just one field and check both values in a new
-   tab. Open the second editor **after** the first save. Save the other field
+2. For each field pair, change just one field and read both values back.
+   The default reader opens a new tab. Open the second editor **after** the first save. Save the other field
    and verify that both changes survived. This is the serial control.
 3. Only for a passing control, repeat with both editors open **before** the
    first save. Verify the second editor still has the earlier values. Check
-   the saved result in a fresh tab. Repeat in reverse order.
+   the saved result with the same reader. Repeat in reverse order.
 4. Keep a regression only when the first change reverts to its original value
    and the second change is present. With `--write`, each affected pair gets
    one sibling file such as `tests/profile.1-2.stateprint.spec.ts`. Existing
@@ -67,6 +67,57 @@ a separate Playwright process with one worker, no retries and no snapshot
 updates. The CLI stops a child after three minutes. Setup and server startup
 can dominate runtime. Temporary specs are written beside the source and
 removed after each probe. Abrupt termination may require manual cleanup.
+
+## Read saved values through an existing helper
+
+A new tab can show a stale copy even after a successful save. If your test
+already has a read-only API helper, use it for the baseline and every
+post-save check. The browser still performs the edits and verifies both
+fields in each open editor. This changes the source of the verdict. It
+doesn't compare two sources or fall back to the screen on a read failure.
+
+Suppose the spec imports `getProfile(request, id)`, which returns
+`{ data: { id, name, city } }`. Its test receives the `request` fixture,
+sets up `const user = ...`, then fills Name and City in that order.
+Preview the mapping without executing the spec.
+
+```sh
+npx stateprint explore tests/profile.spec.ts \
+  --read-helper getProfile --read-args request,user.id \
+  --read-fields data.name,data.city --read-id data.id=user.id
+```
+
+Check the helper and the record first. Add `--run --write` to run the
+original and the probes and keep confirmed failing orders. The generated
+spec uses the same helper, arguments, ID check and field mapping.
+Use the same build of Stateprint in the CLI and test project.
+
+- `--read-helper` names a function already in scope, including an imported
+  alias, a fixture or a method like `api.getProfile`. The default argument
+  is `page`. Use `--read-args page.request,user.id` for two arguments or
+  `--read-args none` for a function with no arguments. Supply names and
+  dot paths only. Put any extra logic in the spec. A helper can run many
+  times, so it must never write, navigate or return a memoized response.
+- `--read-fields` needs one distinct path per selected input, in source
+  order. For three inputs use e.g. `name,city,settings.enabled`. Pairing and
+  reversing the saves never change the mapping. A helper can return a JSON
+  object or a Playwright APIResponse with a successful status and JSON body.
+  Checkboxes require booleans. Text inputs accept strings and finite numbers
+  (converted to strings). Normalize dates, nulls and formatted values in
+  your helper. Check application-level errors before returning a record.
+- `--read-id data.id=user.id` checks a returned path against an expected
+  string or safe integer captured before the first read. Types must match.
+  Use an immutable ID from the fixture. Omit this option only if the helper
+  guarantees the record identity itself, for example a current-user endpoint.
+  A matching ID alone cannot establish freshness or prove database durability.
+
+The report identifies the selected `readSource` as `editor` or `helper`.
+A thrown helper error or unsuccessful API response yields `READ_FAILED`.
+A missing or invalid field gives `READ_FIELD_MISMATCH`. A different ID
+gives `READ_ID_MISMATCH`. These make the affected order inconclusive.
+Check the helper directly with Playwright. The CLI omits response data.
+If the helper confirms both saves but the UI loses a value, investigate
+cache invalidation or rendering separately.
 
 ## Reuse a test that does more than edit
 
@@ -111,7 +162,7 @@ the original tab. Use `concurrentEdit` for those cases.
 
 If the URL loads a list and the test already calls `await openEditor(page)`
 to open a dialog, try `--reopen-helper openEditor`. Stateprint repeats that
-call with the new tab after navigation, including every read. The helper
+call with the new tab after navigation, including editor-based reads. The helper
 must be called once before the selected inputs and take only the page.
 Use a name beginning with open or show, such as `showDetails`. Check
 that it always selects the same record, even after a rename. A helper that
@@ -170,5 +221,5 @@ conflict policy. Whole-form replacement may be intentional.
 - Fresh tabs observe the UI, including caches and session state. The check
   polls after writes for up to 2.5 seconds and confirms a matching result
   after 150 ms. It cannot prove database durability or simulate separate users.
-  For custom page objects, rich text, autosave, or an independent API read,
+  For custom page objects, rich text, autosave, or more complex reads,
   use [concurrentEdit](concurrent-edit.md) directly.

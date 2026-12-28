@@ -108,3 +108,4 @@ export const stateprint = { verify, concurrentEdit, editCases };
 
 export { ConcurrentEditError } from './concurrent.js';
 export type { ConcurrentEditCheck, ConcurrentEditReport, EditCase } from './concurrent.js';
+export { storedPairReader } from './stored.js';

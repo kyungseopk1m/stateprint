@@ -167,9 +167,11 @@ export async function explore(input: string, options: Flags) {
   let observation = '';
   const issues: { stage: string; reason: string }[] = [];
   function finish(status: string, code: number) {
+    const readSource = options.reader ? 'helper' : 'editor';
     if (options.json)
-      console.log(JSON.stringify({ status, candidates, baseline, observation, results, issues }));
+      console.log(JSON.stringify({ status, readSource, candidates, baseline, observation, results, issues }));
     else {
+      console.log('Read source: ' + readSource);
       for (const c of candidates)
         console.log(
           'Line ' + c.line + ': ' + (c.reason ?? 'eligible, input lines ' + c.fields.join(', ')),
@@ -211,7 +213,7 @@ export async function explore(input: string, options: Flags) {
   if (eligible.length !== 1)
     throw new Error('Select one eligible test with --title before running.');
   const target = eligible[0]!;
-  if (!options.json && (options.reopenHelper || options.editLine))
+  if (!options.json && (options.reader || options.reopenHelper || options.editLine))
     for (const warning of target.warnings) console.error(warning);
   const selected = { ...options, title: entries[candidates.indexOf(target)]!.title };
   const pairs: [number, number][] = [];

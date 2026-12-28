@@ -36,11 +36,11 @@ class ExploreReporter {
     const message = result.error?.message ?? '';
     this.reason =
       message.match(
-        /\b(ALREADY_MATCHED|EDITOR_MISMATCH|FIRST_SAVE_MISMATCH|SECOND_SAVE_MISMATCH)\b/,
+        /\b(READ_FAILED|READ_ID_MISMATCH|READ_FIELD_MISMATCH|ALREADY_MATCHED|EDITOR_MISMATCH|FIRST_SAVE_MISMATCH|SECOND_SAVE_MISMATCH)\b/,
       )?.[1] ??
       (/Use --ready/.test(message)
         ? 'NEEDS_READY'
-        : /Missing stateprint.concurrentEdit|Cannot find (?:module|package) ['"]stateprint/.test(
+        : /Missing stateprint\.(?:concurrentEdit|storedPairReader)|Cannot find (?:module|package) ['"]stateprint/.test(
               message,
             )
           ? 'MISSING_STATEPRINT'

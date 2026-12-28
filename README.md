@@ -42,7 +42,8 @@ It is not included in npm 0.3.0.
 On `main`, [`stateprint explore`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md)
 can run a trusted edit against disposable data, try each field pair in both
 save orders and keep a regression for an observed overwrite. Preview is the
-default. Execution requires `--run`. This command is also unreleased.
+default. If the editor can show cached data, [reuse a Playwright API helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#read-saved-values-through-an-existing-helper)
+to check the saved record. Execution requires `--run`. This command is also unreleased.
 
 ## Test two edits with your own helpers
 

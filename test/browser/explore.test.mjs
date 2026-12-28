@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -148,4 +148,120 @@ test('explore checks generated file discovery before running the original', (t) 
   run('list-derived');
   writeFileSync(join(cwd, file), "import './missing.js';\n" + source);
   run('list');
+});
+
+test('a stale form snapshot cannot replace the selected API read', (t) => {
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const run = (...args) =>
+    spawnSync(process.execPath, args, { cwd, encoding: 'utf8', timeout: 120000 });
+  const check = (name, query, options, code) => {
+    const file = name + '.spec.js';
+    writeFileSync(
+      join(cwd, file),
+      `import { test, expect } from 'playwright/test';
+      import { startProfile } from '../examples/playwright/profile.mjs';
+      let server;
+      test.beforeEach(async () => { server = await startProfile(); });
+      test.afterEach(async () => { server.close(); });
+      async function profile(request, url) {
+        if ('${name}' === 'unavailable') throw new Error('private endpoint details');
+        const response = await request.get(url + '/profile');
+        expect(response.ok()).toBe(true);
+        return { id: 'same', data: await response.json() };
+      }
+      async function saveProfile(page) {
+        await page.getByRole('button',{name:'Save'}).click();
+        await expect(page.getByRole('status')).toHaveText('Profile saved');
+      }
+      test('edit', async ({ page, request }) => {
+        const id = '${name === 'wrong' ? 'different' : 'same'}';
+        await page.context().addInitScript(() => {
+          window.addEventListener('DOMContentLoaded', () => {
+            const cached = localStorage.getItem('draft');
+            const inputs = [...document.querySelectorAll('input')];
+            if (cached) inputs.forEach((field,i) => field.value=JSON.parse(cached)[i]);
+            document.querySelector('button').addEventListener('click', () =>
+              localStorage.setItem('draft', JSON.stringify(inputs.map(field=>field.value))));
+          });
+        });
+        await page.goto(server.baseURL + '/${query}');
+        await page.getByLabel('Name').fill('Sam');
+        await page.getByLabel('City').fill('Oslo');
+        await saveProfile(page);
+      });`,
+    );
+    const result = run(
+      cli,
+      'explore',
+      file,
+      '--save',
+      'saveProfile',
+      '--run',
+      '--write',
+      '--json',
+      ...options,
+    );
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /private endpoint details/);
+    return JSON.parse(result.stdout);
+  };
+  const args = [
+    '--read-helper',
+    'profile',
+    '--read-args',
+    'request,server.baseURL',
+    '--read-fields',
+    'data.name,data.city',
+    '--read-id',
+    'id=id',
+  ];
+  const ui = check('ui', '', [], 3);
+  assert.equal(ui.readSource, 'editor');
+  const merged = check('merged', '', args, 0);
+  assert.equal(merged.readSource, 'helper');
+  assert.ok(merged.results[0].orders.every((o) => o.stale === 'preserved'));
+  const wrong = check('wrong', '', args, 2);
+  assert.deepEqual(
+    wrong.issues.map((i) => i.reason),
+    ['READ_ID_MISMATCH', 'READ_ID_MISMATCH'],
+  );
+  assert.ok(wrong.results[0].orders.every((o) => o.stale === 'not-run'));
+  const failed = check('unavailable', '', args, 2);
+  assert.deepEqual(
+    failed.issues.map((i) => i.reason),
+    ['READ_FAILED', 'READ_FAILED'],
+  );
+  const missing = check(
+    'missing',
+    '',
+    args.map((a) => a.replace('data.city', 'data.other')),
+    2,
+  );
+  assert.deepEqual(
+    missing.issues.map((i) => i.reason),
+    ['READ_FIELD_MISMATCH', 'READ_FIELD_MISMATCH'],
+  );
+  const lost = check('lost', '?full', args, 3);
+  assert.deepEqual(
+    readdirSync(cwd)
+      .filter((f) => f.includes('.stateprint.'))
+      .sort(),
+    ['lost.1-2.stateprint.spec.js', 'ui.1-2.stateprint.spec.js'],
+  );
+  const again = run(playwright, 'test', lost.results[0].file, '--workers=1', '--reporter=json');
+  assert.equal(again.status, 1);
+  const failures = JSON.parse(again.stdout).suites[0].specs;
+  assert.equal(failures.length, 2);
+  for (const spec of failures) assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
+  // A separate package boundary prevents Node from resolving the checkout itself.
+  writeFileSync(join(cwd, 'package.json'), '{"name":"older-consumer","private":true}');
+  const local = join(cwd, 'node_modules', 'stateprint');
+  mkdirSync(local, { recursive: true });
+  writeFileSync(join(local, 'index.js'), 'exports.stateprint = { concurrentEdit() {} };');
+  const old = check('old', '', args, 2);
+  assert.deepEqual(
+    old.issues.map((i) => i.reason),
+    ['MISSING_STATEPRINT', 'MISSING_STATEPRINT'],
+  );
 });
