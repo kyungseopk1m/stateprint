@@ -7,6 +7,7 @@ export function splitInputs(
   locals: Map<string, TS.Expression>,
   sensitive: RegExp,
   dependency?: { source: string; specifier: string },
+  runtime = false,
 ) {
   const spec = call.getSourceFile();
   const file = dependency
@@ -199,7 +200,9 @@ export function splitInputs(
         '(' +
         value +
         ')',
-      line: file.getLineAndCharacterOfPosition(action.getStart()).line + 1,
+      line: file.getLineAndCharacterOfPosition(
+        runtime ? action.expression.name.getStart() : action.getStart(),
+      ).line + 1,
     };
   });
   if (values.size || inputs.length < 2 || inputs.length > 4) return invalid();

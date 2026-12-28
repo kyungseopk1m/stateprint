@@ -16,6 +16,7 @@ class ExploreReporter {
   private completed = 0;
   private passed = false;
   private observation = '';
+  private trace?: import('./runtime.js').Trace;
   private outcome = '';
   private error = false;
   private reason = 'RUNNER_FAILED';
@@ -32,7 +33,24 @@ class ExploreReporter {
   onTestEnd(test: TestCase, result: TestResult) {
     this.completed++;
     this.passed = result.status === 'passed' && test.expectedStatus === 'passed' && !result.retry;
-    this.observation = this.observer.observe(test, result).status;
+    const observed = this.observer.observe(test, result);
+    this.observation = observed.status;
+    const [segment] = observed.segments;
+    if (
+      observed.status === 'save' &&
+      observed.segments.length === 1 &&
+      segment?.at &&
+      observed.test &&
+      segment.fields.every(
+        (f) => f.at && f.action !== 'select' && f.at.file === observed.test!.file,
+      )
+    ) {
+      this.trace = {
+        fields: segment.fields.map((f) => f.at!.line),
+        save: segment.at.line,
+        external: segment.at.file !== observed.test.file,
+      };
+    }
     const message = result.error?.message ?? '';
     this.reason =
       message.match(
@@ -67,6 +85,7 @@ class ExploreReporter {
         passed: this.passed,
         valid: !this.error && result.status === 'passed',
         observation: this.observation,
+        trace: this.trace,
         outcome: this.outcome,
         reason: this.reason,
       }),

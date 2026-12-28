@@ -12,7 +12,7 @@ test('reuses a page object through both save orders and the generated regression
   const runner = fileURLToPath(new URL('./cli.js', import.meta.resolve('playwright/package.json')));
   const run = (...args) =>
     spawnSync(process.execPath, args, { cwd, encoding: 'utf8', timeout: 120000 });
-  for (const helper of [false, true])
+  for (const helper of [false, true, 'runtime'])
     for (const full of [false, true]) {
       const file = 'editor-' + helper + '-' + full + '.spec.ts';
       const source = `import { test, expect, type Page } from 'playwright/test';
@@ -44,7 +44,11 @@ test('reuses a page object through both save orders and the generated regression
         cli,
         'explore',
         file,
-        ...(helper ? ['--edit-helper', 'editor.fillProfile'] : []),
+        ...(helper === 'runtime'
+          ? ['--runtime', '--title', 'edit']
+          : helper
+            ? ['--edit-helper', 'editor.fillProfile']
+            : []),
         '--run',
         '--write',
         '--json',
@@ -52,6 +56,10 @@ test('reuses a page object through both save orders and the generated regression
       assert.equal(result.status, full ? 3 : 0, result.stderr + result.stdout);
       const report = JSON.parse(result.stdout);
       assert.equal(report.baseline, 'passed');
+      if (helper === 'runtime') {
+        assert.deepEqual(report.trace.fields, report.candidates[0].fields);
+        assert.doesNotMatch(result.stdout, /Sam|Oslo|fillProfile/);
+      }
       const [pair] = report.results;
       assert.deepEqual(
         pair.orders,

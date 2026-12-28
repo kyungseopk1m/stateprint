@@ -6,6 +6,8 @@ import { parseArgs } from 'node:util';
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
        stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
+  --runtime         Observe one original test before deriving probes (requires --title and --run)
+  --runtime-pair <a,b>    Select two observed input lines
   --run             Run a trusted test and edit disposable records (explore only)
   --project <name>  Select one Playwright project for exploration
   --config <path>   Playwright configuration for exploration
@@ -51,6 +53,8 @@ async function main() {
       'read-args': { type: 'string' },
       'read-id': { type: 'string' },
       'reopen-helper': { type: 'string' },
+      runtime: { type: 'boolean' },
+      'runtime-pair': { type: 'string' },
       run: { type: 'boolean' },
       json: { type: 'boolean' },
       project: { type: 'string' },
@@ -73,7 +77,10 @@ async function main() {
   if ((command !== 'generate' && command !== 'explore') || !input || positionals.length !== 2)
     throw new Error(help);
   if (values.write && values['dry-run']) throw new Error('Choose --dry-run or --write.');
-  if (!/\.(spec|test|e2e)\.[jt]s$/.test(input) || /\.stateprint\.(spec|test|e2e)\.[jt]s$/.test(input))
+  if (
+    !/\.(spec|test|e2e)\.[jt]s$/.test(input) ||
+    /\.stateprint\.(spec|test|e2e)\.[jt]s$/.test(input)
+  )
     throw new Error('Expected a .spec, .test or .e2e file in TypeScript or JavaScript.');
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
@@ -87,7 +94,10 @@ async function main() {
     const helper = values['reopen-helper'];
     if (helper && values.reopen) throw new Error('Choose --reopen or --reopen-helper.');
     const editHelper = values['edit-helper'];
-    if (editHelper && (line || !/^(?:[a-zA-Z_$][\w$]*\.)?(?:fill|edit|enter|set)(?:[A-Z_]\w*)?$/.test(editHelper)))
+    if (
+      editHelper &&
+      (line || !/^(?:[a-zA-Z_$][\w$]*\.)?(?:fill|edit|enter|set)(?:[A-Z_]\w*)?$/.test(editHelper))
+    )
       throw new Error('Choose a fill, edit, enter or set helper without --edit-line.');
     const helperFile = values['helper-file'];
     if (helperFile && (!editHelper || !/^[\w-][\w.-]*\.[jt]s$/.test(helperFile)))
@@ -99,11 +109,31 @@ async function main() {
       throw new Error('Use the name of an open or show helper.');
     const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
     const reader = readOptions(
-      values['read-helper'], values['read-fields'], values['read-args'], values['read-id'],
+      values['read-helper'],
+      values['read-fields'],
+      values['read-args'],
+      values['read-id'],
     );
     if (reader && values['infer-read'])
       throw new Error('Choose --infer-read or explicit --read-* options.');
+    const runtimePair = values['runtime-pair'];
+    if (runtimePair && (!values.runtime || !/^[1-9]\d*,[1-9]\d*$/.test(runtimePair)))
+      throw new Error('Use --runtime-pair with --runtime and two input lines.');
+    if (
+      values.runtime &&
+      (!values.run ||
+        !values.title ||
+        reader ||
+        values['infer-read'] ||
+        editHelper ||
+        binding ||
+        values.save)
+    )
+      throw new Error(
+        'Use --runtime with --title and --run without field, save or read overrides.',
+      );
     return explore(input, {
+      ...(runtimePair ? { runtimePair } : {}),
       ...(helperFile ? { helperFile } : {}),
       ...(editHelper ? { editHelper } : {}),
       ...(binding ? { pageObject: binding } : {}),
@@ -115,6 +145,8 @@ async function main() {
     });
   }
   if (
+    values.runtime ||
+    values['runtime-pair'] ||
     values.run ||
     values.config ||
     values.project ||

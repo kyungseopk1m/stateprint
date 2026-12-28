@@ -219,6 +219,43 @@ Use literal selectors and simple options. A custom fixture returning a
 locator, or a filter that captures another locator, can keep a reference to
 the original tab. Use `concurrentEdit` for those cases.
 
+## Observe one test at runtime
+
+Use this when preview cannot tell which inputs reached a save. Review the
+whole test, its fixtures and teardown first. **The original runs before
+eligibility is known**, including any earlier submissions. Use disposable
+local data with a fresh record or a complete reset before every test.
+
+```sh
+npx stateprint explore profile.spec.ts --runtime --title "Edit profile" --run --json
+```
+
+Select one project if needed. Stateprint lists the selected test, runs it
+once and checks the Playwright reporter's action locations against the
+original source. If it finds a single supported save and two to four
+fields it proceeds to serial and stale probes. Add `--write` to keep
+regressions. The original file stays unchanged.
+
+Use `--runtime-pair 16,17` to choose two observed input lines, including
+on larger forms. Read the reported `trace.fields` first. Running again
+repeats the original. Repeated fills use the last observed location.
+A pair can omit other fields and intermediate value assertions. Check
+whether these affect validation or other saved values. For a menu-driven
+setup, review all earlier actions before authorizing them with
+`--edit-line` at the first selected field.
+
+The trace contains source line numbers and whether the save occurred
+outside the spec. It contains no input values or locator text. Field
+expressions come from the spec. Normal Playwright artifacts and generated
+tests can still contain private data. Review them before sharing.
+
+Supported cases include direct input lines followed by a save button or
+a named `saveProfile(page)` helper in another file, and simple local
+input helpers. A successful original with no verified mapping is
+unsupported. Multiple save groups, controls inside external page objects,
+custom switches, file uploads and conditional actions can prevent replay.
+Use the static options for explicit helpers and API reads.
+
 ## Split an input helper
 
 When one call fills several fields, select the helper in the original spec.

@@ -1,3 +1,4 @@
+import { runtimePlan, type Trace } from './runtime.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -5,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { ReadAssertion } from './infer-reader.js';
 import type { ReadHelper } from './read-helper.js';
-import { generate, titles, type Hint, type Options } from './generate.js';
+import { generate, syntax, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
+  runtime?: boolean;
+  runtimePair?: string;
   helperFile?: string;
   inferRead?: boolean;
   project?: string;
@@ -109,14 +112,19 @@ function runner(input: string, options: Flags, dir: string) {
     if (data.count === 0) return { reason: 'RUNNER_FAILED' };
     if (data.count !== 1) return { reason: 'SELECT_ONE_TEST_AND_PROJECT' };
     if (success && data.valid && (list || (data.completed === 1 && data.passed)))
-      return { ok: true, observation: data.observation as string, outcome: data.outcome as string };
+      return {
+        ok: true,
+        trace: data.trace as Trace | undefined,
+        observation: data.observation as string,
+        outcome: data.outcome as string,
+      };
     return { reason: data.passed ? 'RUNNER_FAILED' : (data.reason as string) };
   };
 }
 
 export async function explore(input: string, options: Flags) {
   options = { ...options, explore: true };
-  const source = readFileSync(input, 'utf8');
+  let source = readFileSync(input, 'utf8');
   if (options.helperFile) {
     const name = './' + options.helperFile.replace(/\.[jt]s$/, '');
     const path = join(dirname(input), options.helperFile);
@@ -127,8 +135,65 @@ export async function explore(input: string, options: Flags) {
   const entries = titles(source).filter(
     (t) => options.title === undefined || t.title === options.title,
   );
+  const sibling = (tag: string) =>
+    input.replace(/\.(?:spec|test|e2e)\.[jt]s$/, (suffix) => tag + suffix);
+  const output = (i: number, j: number) => sibling('.' + (i + 1) + '-' + (j + 1) + '.stateprint');
+  let interrupted = false;
+  let baseline = 'not-run';
+  let observation = '';
+  let trace: Trace | undefined;
+  let blocked = '';
+  let runtimeFields: number[] | undefined;
+  if (options.runtime) {
+    if (entries.length !== 1) throw new Error('Select one literal test with --title.');
+    const line = entries[0]!.line;
+    if (options.write) {
+      const limit = options.runtimePair ? 2 : 4;
+      for (let i = 0; i < limit; i++)
+        for (let j = i + 1; j < limit; j++)
+          if (existsSync(output(i, j)))
+            throw new Error('An output file already exists. Move it before exploring.');
+    }
+    const tmp = mkdtempSync(join(tmpdir(), 'stateprint-'));
+    try {
+      const play = runner(input, options, tmp);
+      const list = await play(input, line, true);
+      if (!list.ok) blocked = list.reason!;
+      else {
+        baseline = 'inconclusive';
+        const run = await play(input, line);
+        baseline = run.ok ? 'passed' : 'inconclusive';
+        observation = run.observation ?? '';
+        trace = run.trace;
+        if (!run.ok) blocked = run.reason!;
+        else if (!trace) blocked = 'No single observed save with traceable input lines.';
+        else {
+          const { ts, file } = syntax(source);
+          try {
+            const plan = runtimePlan(ts, file, line, trace, options.runtimePair);
+            if (options.editLine && options.editLine !== plan.fields[0])
+              throw new Error('Start at the first selected field.');
+            runtimeFields = plan.fields;
+            if (plan.source !== source) options.runtimeTrimmed = true;
+            source = plan.source;
+            if (plan.helper) options.save = plan.helper;
+            if (plan.editHelper) options.editHelper = plan.editHelper;
+          } catch (e) {
+            blocked = (e as Error).message;
+          }
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof Interrupted)) throw e;
+      blocked = e.message;
+      interrupted = true;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   const candidates: Candidate[] = entries.map(({ line, title, hints, assertion }) => {
     const candidate: Candidate = { line, fields: [], warnings: [] };
+    if (blocked) return { ...candidate, reason: blocked };
     try {
       generate(
         source,
@@ -140,12 +205,20 @@ export async function explore(input: string, options: Flags) {
           if (reader) candidate.readHint = reader;
         },
       );
+      if (runtimeFields && candidate.fields.join() !== runtimeFields.join())
+        candidate.reason = 'Observed fields do not match the derived inputs.';
       if (candidate.fields.length > 4)
         candidate.reason = 'Limit exploration to four edits per save.';
     } catch (error) {
       candidate.reason = error instanceof Error ? error.message : 'Unsupported test.';
     }
-    if (candidate.reason && !options.editHelper && !options.editLine && hints.length === 1) {
+    if (
+      !options.runtime &&
+      candidate.reason &&
+      !options.editHelper &&
+      !options.editLine &&
+      hints.length === 1
+    ) {
       const { editLine, save, reopenHelper } = hints[0]!;
       if (!save || !options.save || save === options.save) {
         // Prefer an existing start-line hint over replaying another helper.
@@ -158,8 +231,9 @@ export async function explore(input: string, options: Flags) {
             candidate.hint = { editLine, ...choice };
             if (choice.save || choice.reopenHelper) {
               let first: number | undefined;
-              generate(source, { ...options, title, ...choice }, undefined, undefined,
-                (fields) => { first = fields[0]; });
+              generate(source, { ...options, title, ...choice }, undefined, undefined, (fields) => {
+                first = fields[0];
+              });
               if (first === editLine) candidate.hint = choice;
             }
           } catch {
@@ -185,15 +259,25 @@ export async function explore(input: string, options: Flags) {
   }
   const eligible = editable.filter((c) => !c.reason);
   const results: Result[] = [];
-  let baseline = 'not-run';
-  let observation = '';
   const issues: { stage: string; reason: string }[] = [];
   function finish(status: string, code: number) {
     const readSource = options.reader || options.inferRead ? 'helper' : 'editor';
     if (options.json)
-      console.log(JSON.stringify({ status, readSource, candidates, baseline, observation, results, issues }));
+      console.log(
+        JSON.stringify({
+          status,
+          trace,
+          readSource,
+          candidates,
+          baseline,
+          observation,
+          results,
+          issues,
+        }),
+      );
     else {
       console.log('Read source: ' + readSource);
+      if (trace) console.log('Observed input lines: ' + trace.fields.join(', '));
       for (const c of candidates)
         console.log(
           'Line ' + c.line + ': ' + (c.reason ?? 'eligible, input lines ' + c.fields.join(', ')),
@@ -202,16 +286,27 @@ export async function explore(input: string, options: Flags) {
         if (readAssertion) {
           const { line: readLine, helper, fields } = readAssertion;
           console.log(
-            'Line ' + line + ': inspect possible read at line ' + readLine + ' (' + helper +
-              (fields ? ' -> ' + fields.join(', ') : '') + '). No runnable mapping.',
+            'Line ' +
+              line +
+              ': inspect possible read at line ' +
+              readLine +
+              ' (' +
+              helper +
+              (fields ? ' -> ' + fields.join(', ') : '') +
+              '). No runnable mapping.',
           );
         }
         if (readHint) {
           const { helper, args, fields, id } = readHint;
           console.log(
-            'Line ' + line +
+            'Line ' +
+              line +
               (options.inferRead ? ': inferred reader: ' : ': review before using --infer-read: ') +
-              helper + '(' + args.join(', ') + ') -> ' + fields.join(', ') +
+              helper +
+              '(' +
+              args.join(', ') +
+              ') -> ' +
+              fields.join(', ') +
               (id ? ' (check ' + id.path + '=' + id.expected + ')' : ''),
           );
         }
@@ -247,13 +342,17 @@ export async function explore(input: string, options: Flags) {
     }
     process.exitCode = code;
   }
-  if (!eligible.length) return finish('unsupported', 2);
+  if (interrupted) {
+    issues.push({ stage: 'runner', reason: blocked });
+    return finish('interrupted', 1);
+  }
+  if (!eligible.length)
+    return finish(options.runtime && baseline !== 'passed' ? 'inconclusive' : 'unsupported', 2);
   if (!options.run) return finish('preview', 0);
   if (eligible.length !== 1)
     throw new Error('Select one eligible test with --title before running.');
   const target = eligible[0]!;
-  if (!options.json)
-    for (const warning of target.warnings) console.error(warning);
+  if (!options.json) for (const warning of target.warnings) console.error(warning);
   const selected = {
     ...options,
     title: entries[candidates.indexOf(target)]!.title,
@@ -262,9 +361,6 @@ export async function explore(input: string, options: Flags) {
   const pairs: [number, number][] = [];
   for (let a = 0; a < target.fields.length; a++)
     for (let b = a + 1; b < target.fields.length; b++) pairs.push([a, b]);
-  const sibling = (tag: string) =>
-    input.replace(/\.(?:spec|test|e2e)\.[jt]s$/, (suffix) => tag + suffix);
-  const output = (i: number, j: number) => sibling('.' + (i + 1) + '-' + (j + 1) + '.stateprint');
   if (options.write && pairs.some(([a, b]) => existsSync(output(a, b))))
     throw new Error('An output file already exists. Move it before exploring.');
   const dir = mkdtempSync(join(tmpdir(), 'stateprint-'));
@@ -300,14 +396,16 @@ export async function explore(input: string, options: Flags) {
       issues.push({ stage: 'list-derived', reason: derived.reason! });
       return finish('inconclusive', 2);
     }
-    baseline = 'inconclusive';
-    const original = await play(input, target.line);
-    if (!original.ok) {
-      issues.push({ stage: 'original', reason: original.reason! });
-      return finish('inconclusive', 2);
+    if (!options.runtime) {
+      baseline = 'inconclusive';
+      const original = await play(input, target.line);
+      if (!original.ok) {
+        issues.push({ stage: 'original', reason: original.reason! });
+        return finish('inconclusive', 2);
+      }
+      baseline = 'passed';
+      observation = original.observation!;
     }
-    baseline = 'passed';
-    observation = original.observation!;
     for (const indices of pairs) {
       const [i, j] = indices;
       const pair: Result = { fields: indices.map((n) => target.fields[n]!), orders: [] };
