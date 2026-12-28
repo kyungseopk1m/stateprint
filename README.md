@@ -35,6 +35,10 @@ Keep the original test.
 
 [Supported patterns, cleanup and interpreting failures](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md)
 
+Looking for a test to start with? The [experimental Playwright reporter](https://github.com/kyungseopk1m/stateprint/blob/main/docs/reporter.md)
+on `main` lists candidate edits inside helpers during a normal test run.
+It is not included in npm 0.3.0.
+
 ## Add a check to an existing Playwright test
 
 Your test selects two documents, calls `await deleteSelected()` and checks

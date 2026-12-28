@@ -315,6 +315,10 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
   assert.equal(manifest.license, 'MIT');
   assert.deepEqual(Object.keys(manifest.dependencies ?? {}), []);
   assert.equal(manifest.bin.stateprint, 'dist/cli.js');
+  execFileSync(process.execPath, ['-e', `
+    const Reporter = require('stateprint/reporter');
+    if (typeof new Reporter().onTestEnd !== 'function') process.exit(1);
+  `], { cwd });
   const cli = join(installed, manifest.bin.stateprint);
   assert.match(execFileSync(process.execPath, [cli, '--help'], { cwd, encoding: 'utf8' }), /--dry-run/);
   const spec = join(cwd, 'sample.spec.ts');
