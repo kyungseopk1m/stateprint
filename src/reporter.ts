@@ -49,12 +49,17 @@ class StateprintReporter {
   }
 
   onTestEnd(test: TestCase, result: TestResult) {
+    console.log('stateprint ' + JSON.stringify(this.observe(test, result)));
+  }
+
+  observe(test: TestCase, result: TestResult) {
     const testSite = this.site(test.location);
-    const report = (status: string, segments: Segment[] = []) => {
-      console.log(
-        'stateprint ' + JSON.stringify({ test: testSite, retry: result.retry, status, segments }),
-      );
-    };
+    const report = (status: string, segments: Segment[] = []) => ({
+      test: testSite,
+      retry: result.retry,
+      status,
+      segments,
+    });
     if (result.status !== 'passed' || test.expectedStatus !== 'passed') return report('incomplete');
 
     const segments: Segment[] = [];
@@ -170,7 +175,7 @@ class StateprintReporter {
     if (missing) return report('unsupported');
     close('review');
     if (pages > 1) for (const segment of segments) segment.boundary = 'review';
-    report(
+    return report(
       segments.some((s) => s.boundary === 'save')
         ? 'save'
         : segments.length

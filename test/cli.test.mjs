@@ -237,9 +237,18 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const input = source.replace('@playwright/test', 'playwright/test');
   const mixed = input.replace("await city.fill('Oslo')", 'await city.uncheck()');
-  const files = [input, mixed].map((text, i) => {
+  const files = [input, mixed, input, mixed, input, mixed].map((text, i) => {
     const file = join(dir, 'example' + i + '.ts');
-    writeFileSync(file, generate(text, {}));
+    writeFileSync(
+      file,
+      i < 2
+        ? generate(text, {})
+        : generate(text, { explore: true }, undefined, {
+            indices: [0, 1],
+            cases: [{ first: 0, stale: true }],
+            record: i < 4,
+          }),
+    );
     return file;
   });
   const tsc = fileURLToPath(import.meta.resolve('typescript/bin/tsc'));
@@ -260,4 +269,68 @@ test('generated TypeScript works with unchecked indexed access enabled', (t) => 
     { encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test('explore previews all literal tests without executing source and requires a single target', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'stateprint-preview-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'profile.spec.ts');
+  const three = source.replace(
+    'await city.fill',
+    "await page.getByLabel('Region').fill('East');\n  await city.fill",
+  );
+  writeFileSync(
+    file,
+    "throw new Error('do not execute');\n" +
+      three +
+      '\n' +
+      source.slice(source.indexOf('test(')).replace("'edit'", "'second'"),
+  );
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = (...args) =>
+    spawnSync(process.execPath, [cli, 'explore', file, '--json', ...args], { encoding: 'utf8' });
+  const preview = run();
+  assert.equal(preview.status, 0);
+  const { candidates, baseline } = JSON.parse(preview.stdout);
+  assert.equal(baseline, 'not-run');
+  assert.deepEqual(
+    candidates.map((c) => c.fields.length),
+    [3, 2],
+  );
+  assert.match(candidates[0].warnings[0], /isolates one pair/);
+  assert.equal(run('--write').status, 1);
+  assert.match(run('--run').stderr, /--title/);
+  assert.equal(run('--title', 'unknown').status, 2);
+  const selected = generate(three, { explore: true }, undefined, {
+    indices: [1, 2],
+    cases: [{ first: 1, stale: true }],
+    record: false,
+  });
+  assert.match(selected, /Region/);
+  assert.doesNotMatch(selected, /#name|annotations/);
+  writeFileSync(
+    file,
+    three.replace(
+      'await city.fill',
+      "await page.locator('#zip').fill('123'); await page.locator('#country').fill('NO'); await city.fill",
+    ),
+  );
+  assert.equal(run().status, 2);
+});
+
+test('explore rebinds a local locator factory and an explicitly selected save helper', () => {
+  const input =
+    "const section = (page) => page.locator('main');\n" +
+    source
+      .replace('const city = page.', 'const user = getUser(); const city = section(page).')
+      .replace("page.getByRole('button', { name: 'Save' }).click()", 'commit(page, user)');
+  assert.throws(() => generate(input, { explore: true }));
+  const options = { explore: true, save: 'commit' };
+  assert.throws(() => generate(input.replace('getUser()', "page.locator('form')"), options));
+  assert.throws(() => generate(input.replace("'edit'", "'should create profile'"), options));
+  assert.match(generate(input, options), /spSave = async .*commit\(page, user\)/);
+  assert.throws(() => generate(input.replace("'edit'", "'publishes a conversation'"), options));
+  assert.throws(() =>
+    generate(input.replace('commit(page, user)', 'commit(page, getUser())'), options),
+  );
 });

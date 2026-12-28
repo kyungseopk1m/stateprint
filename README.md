@@ -39,6 +39,11 @@ Looking for a test to start with? The [experimental Playwright reporter](https:/
 on `main` lists candidate edits inside helpers during a normal test run.
 It is not included in npm 0.3.0.
 
+On `main`, [`stateprint explore`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md)
+can run a trusted edit against disposable data, try each field pair in both
+save orders and keep a regression for an observed overwrite. Preview is the
+default. Execution requires `--run`. This command is also unreleased.
+
 ## Test two edits with your own helpers
 
 Already have a page object or an API reader? On `main`,

@@ -1,0 +1,77 @@
+import { writeFileSync } from 'node:fs';
+import type {
+  FullConfig,
+  FullResult,
+  Suite,
+  TestCase,
+  TestResult,
+} from 'playwright/types/testReporter';
+import Reporter from './reporter.js';
+
+// Pass only counts and classifications to the CLI. A passing assertion in a
+// failed suite (including teardown failures) is never evidence of an overwrite.
+class ExploreReporter {
+  private readonly observer = new Reporter();
+  private count = 0;
+  private completed = 0;
+  private passed = false;
+  private observation = '';
+  private outcome = '';
+  private error = false;
+  private reason = 'RUNNER_FAILED';
+
+  onBegin(config: FullConfig, suite: Suite) {
+    this.observer.onBegin(config);
+    this.count = suite.allTests().length;
+  }
+
+  onError() {
+    this.error = true;
+  }
+
+  onTestEnd(test: TestCase, result: TestResult) {
+    this.completed++;
+    this.passed = result.status === 'passed' && test.expectedStatus === 'passed' && !result.retry;
+    this.observation = this.observer.observe(test, result).status;
+    const message = result.error?.message ?? '';
+    this.reason =
+      message.match(
+        /\b(ALREADY_MATCHED|EDITOR_MISMATCH|FIRST_SAVE_MISMATCH|SECOND_SAVE_MISMATCH)\b/,
+      )?.[1] ??
+      (/Use --ready/.test(message)
+        ? 'NEEDS_READY'
+        : /Missing stateprint.concurrentEdit|Cannot find (?:module|package) ['"]stateprint/.test(
+              message,
+            )
+          ? 'MISSING_STATEPRINT'
+          : result.status === 'timedOut'
+            ? 'TIMEOUT'
+            : result.status === 'skipped'
+              ? 'SKIPPED'
+              : 'TEST_FAILED');
+    const evidence = result.annotations.filter((a) => a.type === 'stateprint');
+    if (evidence.length === 1) {
+      const value = evidence[0]?.description;
+      if (value === 'preserved' || value === 'overwritten') this.outcome = value;
+    }
+  }
+
+  onEnd(result: FullResult) {
+    const path = process.env.STATEPRINT_RESULT;
+    if (!path) return;
+    writeFileSync(
+      path,
+      JSON.stringify({
+        count: this.count,
+        completed: this.completed,
+        passed: this.passed,
+        valid: !this.error && result.status === 'passed',
+        observation: this.observation,
+        outcome: this.outcome,
+        reason: this.reason,
+      }),
+      { flag: 'wx', mode: 0o600 },
+    );
+  }
+}
+export = ExploreReporter;

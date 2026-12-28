@@ -5,8 +5,16 @@ import { parseArgs } from 'node:util';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
-Check for two independent text or checkbox edits before the first save.
-The default is a dry run. The source spec is never run or overwritten.
+       stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
+  --run             Run a trusted test and edit disposable records (explore only)
+  --project <name>  Select one Playwright project for exploration
+  --config <path>   Playwright configuration for exploration
+  --json            Emit the exploration report as JSON
+
+Both commands default to preview. Generate never runs the source.
+Run dependent Playwright projects first. Explore skips project dependencies.
+Explore --run executes the original and derived tests against disposable data.
+Explore --run --write keeps only stale regressions with passing controls.
 
   --title <text>    Select one exact test title
   --save <text>     Match a substring in the save locator or an exact helper name
@@ -14,15 +22,19 @@ The default is a dry run. The source spec is never run or overwritten.
   --reopen <text>   Click this exact button on each new tab, including reads
   --cleanup <name>  Retain one awaited cleanup helper after the click
   --dry-run         Check eligibility without writing
-  --write           Create a sibling .stateprint.spec file
+  --write           Create sibling .stateprint files without replacing any
   --help            Show this help
 
 Use only trusted specs with disposable data. Review generated tests before running.`;
 
-function main() {
+async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      run: { type: 'boolean' },
+      json: { type: 'boolean' },
+      project: { type: 'string' },
+      config: { type: 'string' },
       title: { type: 'string' },
       save: { type: 'string' },
       ready: { type: 'string' },
@@ -38,12 +50,21 @@ function main() {
     return;
   }
   const [command, input] = positionals;
-  if (command !== 'generate' || !input || positionals.length !== 2) throw new Error(help);
+  if ((command !== 'generate' && command !== 'explore') || !input || positionals.length !== 2)
+    throw new Error(help);
   if (values.write && values['dry-run']) throw new Error('Choose --dry-run or --write.');
   if (!/\.(spec|test)\.[jt]s$/.test(input) || /\.stateprint\.(spec|test)\.[jt]s$/.test(input))
     throw new Error('Expected a .spec.ts, .test.ts, .spec.js or .test.js file.');
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
+  if (command === 'explore') {
+    if (values.write && !values.run) throw new Error('Explore needs --run to use --write.');
+    if (values.run && values['dry-run']) throw new Error('Choose --dry-run or --run.');
+    const { explore } = require('./explore.js') as typeof import('./explore.js');
+    return explore(input, values);
+  }
+  if (values.run || values.config || values.project || values.json)
+    throw new Error('These options require explore.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');
   const out = generate(readFileSync(input, 'utf8'), values, console.error);
   if (values.reopen) console.error('Check that reopening the editor never submits a change.');
@@ -63,9 +84,7 @@ function main() {
     'Created ' + dest + '. Review fixtures and cleanup before running with disposable data.',
   );
 }
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error('stateprint: ' + (error instanceof Error ? error.message : 'Generation failed.'));
   process.exitCode = 1;
-}
+});

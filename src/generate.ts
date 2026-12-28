@@ -19,7 +19,14 @@ function compiler(): typeof TS {
 }
 const ts = compiler();
 
-type Options = { ready?: string; reopen?: string; title?: string; save?: string; cleanup?: string };
+export type Options = {
+  explore?: boolean;
+  ready?: string;
+  reopen?: string;
+  title?: string;
+  save?: string;
+  cleanup?: string;
+};
 type Pair = {
   edits: Edit[];
   reveal: string;
@@ -52,7 +59,7 @@ function literal(node?: TS.Node) {
 
 const sensitive = /password|secret|token|passcode|credential|api[\s_-]?key|\b(?:pwd|pass|pin)\b/i;
 
-type Edit = { field: string; value: string; toggle: boolean };
+type Edit = { line: number; field: string; value: string; toggle: boolean };
 
 function role(call: TS.CallExpression | undefined, kind: string) {
   if (!call || method(call) !== 'click' || call.arguments.length) return;
@@ -79,6 +86,32 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
 
   function locator(expr: TS.Expression) {
     const target = ts.isIdentifier(expr) ? locals.get(expr.text) : expr;
+    // Rebind a simple file-local locator factory to the editor being inspected.
+    if (options.explore && target) {
+      const factory = /^(\w+)\(page\)\s*\./.exec(target.getText())?.[1];
+      if (
+        factory &&
+        !locals.has(factory) &&
+        file.statements.some(
+          (stmt) =>
+            ts.isVariableStatement(stmt) &&
+            !!(stmt.declarationList.flags & ts.NodeFlags.Const) &&
+            stmt.declarationList.declarations.some((d) => {
+              const fn = d.initializer;
+              return (
+                d.name.getText() === factory &&
+                fn &&
+                ts.isArrowFunction(fn) &&
+                fn.parameters.length === 1 &&
+                fn.parameters[0]?.name.getText() === 'page' &&
+                /^page\.(?:locator|getBy\w+)\(/.test(fn.body.getText()) &&
+                !/\.(?:click|fill|check|uncheck|press|evaluate)\(/.test(fn.body.getText())
+              );
+            }),
+        )
+      )
+        return target.getText();
+    }
     return target && /^page\s*\./.test(target.getText()) ? target.getText() : '';
   }
 
@@ -89,6 +122,7 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
       direct && literal(call.arguments[0]) !== undefined
         ? 'page.locator(' + call.arguments[0]!.getText() + ')'
         : locator(base);
+    const line = file.getLineAndCharacterOfPosition(call.getStart()).line + 1;
     const toggle = method(call) !== 'fill';
     if (toggle && /(?:['"]radio['"]|type\s*=\s*radio\b)/i.test(field))
       throw new Error('Radio options are not independent checkboxes.');
@@ -96,14 +130,14 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
       throw new Error('Use page locators or simple locator constants without action options.');
     if (sensitive.test(field + ' ' + base.getText()))
       throw new Error('Cannot generate checks for credential fields.');
-    if (toggle) return { field, value: String(method(call) === 'check'), toggle };
+    if (toggle) return { line, field, value: String(method(call) === 'check'), toggle };
     const value = call.arguments[direct ? 1 : 0]!;
     const initial = ts.isIdentifier(value) ? locals.get(value.text) : undefined;
     if (sensitive.test(value.getText() + ' ' + initial?.getText()))
       throw new Error('Cannot generate checks with sensitive values.');
     if (literal(value) === undefined && !initial)
       throw new Error('Use literal text or local constants for field values.');
-    return { field, value: value.getText(), toggle };
+    return { line, field, value: value.getText(), toggle };
   }
 
   function setup(end: number) {
@@ -186,8 +220,14 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
       (options.save
         ? call.expression.text === options.save
         : /^(?:trigger|waitFor)AutoSave$/i.test(call.expression.text)) &&
-      call.arguments.length === 1 &&
-      call.arguments[0]?.getText() === 'page';
+      call.arguments[0]?.getText() === 'page' &&
+      (call.arguments.length === 1 ||
+        (options.explore &&
+          !!options.save &&
+          call.arguments.length === 2 &&
+          ts.isIdentifier(call.arguments[1]!) &&
+          locals.has(call.arguments[1]!.getText()) &&
+          !/\bpage\b/.test(locals.get(call.arguments[1]!.getText())!.getText())));
     if (helper || action === 'click') {
       let click = line.getText();
       if (!helper) {
@@ -246,7 +286,7 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
           );
       }
       return {
-        edits: edits.slice(0, 2),
+        edits,
         click,
         prefix,
         reveal,
@@ -261,7 +301,34 @@ function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expressio
   );
 }
 
-export function generate(source: string, options: Options, warn?: (message: string) => void) {
+export function titles(source: string) {
+  const file = parse(source);
+  const entries: { title: string; line: number }[] = [];
+  function visit(node: TS.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText() === 'test') {
+      const title = literal(node.arguments[0]);
+      if (title)
+        entries.push({ title, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return entries;
+}
+
+export interface Probe {
+  indices: [number, number];
+  cases: { first: number; stale: boolean }[];
+  record: boolean;
+}
+
+export function generate(
+  source: string,
+  options: Options,
+  warn?: (message: string) => void,
+  probe?: Probe,
+  inspect?: (lines: number[]) => void,
+) {
   const file = parse(source);
   const tests: TS.CallExpression[] = [];
   function visit(node: TS.Node) {
@@ -317,13 +384,24 @@ export function generate(source: string, options: Options, warn?: (message: stri
   if (!/\bexpect\b/.test(source)) throw new Error('The spec must provide Playwright expect.');
   if (/^(?:create|register|sign up)\b/i.test(title.trim()))
     throw new Error('Choose an edit test, not a creation flow.');
+  if (
+    options.explore &&
+    (/^(?:should )?(?:publish|new|add|create|register|sign up)\b/i.test(title.trim()) ||
+      /\b(?:publishes|creates|registers)\b/i.test(title) ||
+      /\.goto\([^)]*\.new[A-Z]|['"-](?:submit|create)-new-/.test(fn.body.getText()))
+  )
+    throw new Error('Choose an existing record, not a new or published item.');
   const plan = pair(fn.body, options);
+  inspect?.(plan.edits.map((edit) => edit.line));
+  plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
     /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Fresh|First|Overlap)\b/.test(
       plan.prefix,
     )
   )
     throw new Error('Test variables conflict with generated names.');
+  if (options.explore && /\bsp(?:Initial|Inspect)\b/.test(plan.prefix))
+    throw new Error('Test variables conflict with exploration.');
   const header = source
     .slice(target.getStart(), fn.body.getStart())
     .replace(
@@ -358,7 +436,7 @@ export function generate(source: string, options: Options, warn?: (message: stri
     /page\.reload\(\)\s*;?\s*await page\.getByRole\(['"]button['"]/.test(fn.body.getText())
   )
     throw new Error('This editor needs a button after reload. Use --reopen with its exact name.');
-  const replacement = render(header, plan, options);
+  const replacement = render(header, plan, options, probe);
   let output = source;
   for (const t of tests.reverse()) {
     if (
@@ -372,7 +450,11 @@ export function generate(source: string, options: Options, warn?: (message: stri
       output.slice(t.parent.end);
   }
   parse(output);
-  const note = 'Only the first two fields are exercised. Other changes are omitted.';
+  const note = probe
+    ? 'Only the selected pair is exercised. Other changes are omitted.'
+    : options.explore
+      ? 'Each probe isolates one pair. Other edits and option selections are omitted.'
+      : 'Only the first two fields are exercised. Other changes are omitted.';
   if (plan.partial) warn?.(note);
   return (
     '// Generated by Stateprint. Review setup, cleanup and saved values before running.\n' +
@@ -381,12 +463,14 @@ export function generate(source: string, options: Options, warn?: (message: stri
   );
 }
 
-function render(header: string, plan: Pair, { reopen, ready }: Options) {
+function render(header: string, plan: Pair, { reopen, ready }: Options, probe?: Probe) {
   const readiness = ready
     ? 'await page.locator(' + JSON.stringify(ready) + ').waitFor({ state: "visible" });'
     : '';
-  return `for (const spFirst of [0, 1]) {
-  for (const spOverlap of [false, true]) {
+  const loop = probe
+    ? `${probe.record ? 'if (process.env.STATEPRINT_RESULT) ' : ''}for (const { first: spFirst, stale: spOverlap } of ${JSON.stringify(probe.cases)}) {`
+    : 'for (const spFirst of [0, 1]) {\n  for (const spOverlap of [false, true]) {';
+  const common = `${loop}
     ${header}{${plan.prefix}
       const spOriginal = page;
       const spURL = page.url();
@@ -425,7 +509,11 @@ function render(header: string, plan: Pair, { reopen, ready }: Options) {
           throw error;
         }
       };
-      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
+`;
+  if (probe) return common + exploreBody(plan, probe, !!ready);
+  return (
+    common +
+    `      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
         let tab = await spOpen();
         let opened = Date.now();
         let savedButDifferent = false;
@@ -482,5 +570,70 @@ function render(header: string, plan: Pair, { reopen, ready }: Options) {
       }
     });
   }
+}`
+  );
+}
+
+function exploreBody(plan: Pair, probe: Probe, ready: boolean) {
+  const marker = (text: string) =>
+    probe.record
+      ? `test.info().annotations.push({type: 'stateprint', description: '${text}'});`
+      : '';
+  return `      try {
+        if (spChanges[0] === undefined || spChanges[1] === undefined)
+          throw new Error('Expected two target values');
+        const { stateprint } = await import('stateprint');
+        if (!stateprint.concurrentEdit) throw new Error('Missing stateprint.concurrentEdit');
+        let spInitial = true;
+        const spInspect = async (tab = page) => {
+          let values = await spRead(tab);
+          ${
+            ready
+              ? ''
+              : `if (values.every(v => v === '' || v === false)) {
+            await expect.poll(async () => {
+              values = await spRead(tab);
+              return !values.every(v => v === '' || v === false);
+            }, { timeout: 1500, message: 'Use --ready for an empty form' }).toBe(true);
+          }`
+          }
+          if (values[0] === undefined || values[1] === undefined) throw new Error('Expected two field values');
+          return { field1: values[0], field2: values[1] };
+        };
+        await stateprint.concurrentEdit({
+          scenario: spOverlap
+            ? (spFirst ? 'stale:second' : 'stale:first')
+            : (spFirst ? 'serial:second' : 'serial:first'),
+          open: async () => {
+            if (!spInitial) return spOpen();
+            spInitial = false;
+            return spOriginal;
+          },
+          inspect: spInspect,
+          read: async () => {
+            const tab = await spOpen();
+            try { return await spInspect(tab); }
+            finally { await tab.close(); }
+          },
+          first: { field: 'field1', value: spChanges[0], fill: (tab = page) => spFill(tab, 0), save: spSave },
+          second: { field: 'field2', value: spChanges[1], fill: (tab = page) => spFill(tab, 1), save: spSave },
+          close: async (tab = page) => { if (tab !== spOriginal) await tab.close(); },
+          timeoutMs: 2500,
+          confirmAfterMs: 150,
+        });
+        ${marker('preserved')}
+      }${
+        probe.record
+          ? ` catch (error) {
+        const { ConcurrentEditError } = await import('stateprint');
+        if (!(error instanceof ConcurrentEditError) || error.code !== 'OVERWRITTEN' ||
+            error.phase !== 'persisted' || error.fields[0] !== (spFirst ? 'field2' : 'field1')) throw error;
+        ${marker('overwritten')}
+      }`
+          : ''
+      } finally {
+        ${plan.cleanup}
+      }
+    });
 }`;
 }
