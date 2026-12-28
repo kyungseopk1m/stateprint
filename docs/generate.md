@@ -62,27 +62,77 @@ npx playwright test profile.stateprint.spec.ts --workers=1
 - A .spec.ts, .test.ts, .spec.js or .test.js file with a literal
   `test('title', async ({ page }) => { ... })` and Playwright's `expect`.
   Use `--title` to pick a unique title in files with multiple tests.
-- Exactly two adjacent, awaited text fills, each using a direct page
-  locator, a simple local locator constant, or `page.fill(selector, value)`.
-  Use literal strings or local string constants.
-- One awaited page-based click immediately after the fills. The button
-  expression must contain save, update, apply or submit. Use `--save` with
-  a case-sensitive locator substring for a different button.
-- A stable URL that reopens the same editor in another tab in the same
-  browser context. Authentication and routing must work in every tab.
-- An optional `--cleanup` helper called once after the click. The command
+- A stable URL for an existing record. All tabs must share authentication.
+- Two or more awaited edits in the first save. The generator uses the
+  **first two** text inputs or checkboxes. It warns if it omits further
+  edits or paired combobox and option clicks. Keep the original test to
+  cover those changes. If a skipped choice affects either input, discard
+  the generated check.
+- A save button whose locator contains save, update, apply or submit, or
+  a local locator named saveButton or saveBtn. `--save` accepts a case-sensitive
+  locator substring or the exact name of a helper called with just `page`.
+  `triggerAutosave(page)` and `waitForAutosave(page)` are recognized by default.
+  A helper must act on the supplied tab and wait for the write.
+- An optional `--cleanup` helper called once after the save. The command
   copies that awaited call into a finally block. Keep its inputs available
   before the fills. Prefer teardown in fixtures.
 
-The generated spec retains setup and adds an independent preservation
-expectation. It omits the original post-save checks and other tests
-recognized as direct test calls. It can retain top-level code and hooks.
-Run the original spec as well. Review any nonstandard runner aliases.
+### Editing a checkbox and a text field (development version)
 
-Creation flows, dialogs, autosave, chained confirmations, custom page
-objects, per-page mocks and multi-step editors are outside the supported
-pattern. Some unsupported inputs can still match syntactically. Use
-[explicit assertions](guide.md) when an action requires special handling.
+Run the CLI from a local build to try the extensions before the next
+npm release. The published 0.3.0 CLI expects two consecutive text fills
+and a save click. It has no `--ready` or `--reopen` option.
+
+```ts
+const notify = page.getByRole('checkbox', { name: 'Notify me' });
+const saveButton = page.getByText('Save settings');
+await test.step('Edit preferences', async () => {
+  await page.getByLabel('Name').fill('Sam');
+  await notify.uncheck();
+  await saveButton.click();
+});
+```
+
+Use direct page locators, local locator constants or page methods with
+literal selectors. Values can be text literals or local constants.
+An input click or clear directly before filling the same locator is
+omitted. The command also accepts a literal text constant between edits.
+One simple awaited `test.step` can wrap the edit and save. Put declarations
+outside that step and use fixture teardown instead of `--cleanup`.
+
+### Reopening the editor
+
+If the original test opens an editor in a fixture, a new tab may show
+only the record summary. Pass `--reopen "Edit profile"` when that exact
+button opens the editor without saving. Only names starting with Edit,
+Open or Show are accepted. This click runs on **every new tab**, including
+verification reads. Never use a control that submits changes. Check the
+application behavior before running the generated file. A single Advanced,
+Advanced options or Advanced settings button between edits is replayed
+on all tabs before reading the fields.
+
+The generated spec omits later saves, post-save assertions and other
+recognized tests. It can retain top-level code and hooks. Run the original
+spec too. Review any nonstandard runner aliases. Creation flows, radio
+groups, chained confirmations, arbitrary page objects, per-page mocks
+and multi-step editors need [explicit assertions](guide.md). Some unsupported
+inputs can still match syntactically.
+
+### Waiting for the record
+
+If both fields can show only empty strings or unchecked boxes before,
+during or after the edit, the check stops before its first write. Those
+values can also describe a form that has not loaded yet. Use a selector
+that becomes visible only after the current record has loaded on every tab.
+
+```sh
+npx stateprint generate tests/profile.spec.ts --ready '[data-profile-loaded="true"]' --write
+```
+
+Use an indicator independent of the fields being tested. A container
+visible throughout loading cannot establish readiness. Imported setup
+helpers are opaque to the generator. Check that none of them navigates
+through a wizard, submits a form or selects a different record on refresh.
 
 ## Read the results
 

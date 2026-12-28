@@ -18,8 +18,8 @@ when you also need to check what a write left untouched.
 
 ## Generate a two-tab check (experimental)
 
-Can an old editor undo a newer save? For a test that fills two text fields
-and clicks Save, check whether Stateprint can generate four Playwright checks.
+Can an old editor undo a newer save? Start with a Playwright test that
+edits two fields on the same record. Preview four checks for that pair.
 
 ```sh
 npm install -D typescript5@npm:typescript@5.9.3

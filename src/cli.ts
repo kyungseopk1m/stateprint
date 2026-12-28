@@ -5,11 +5,13 @@ import { parseArgs } from 'node:util';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
-Check for two consecutive text fills followed by a save click.
+Check for two independent text or checkbox edits before the first save.
 The default is a dry run. The source spec is never run or overwritten.
 
   --title <text>    Select one exact test title
-  --save <text>     Match a substring in the save locator
+  --save <text>     Match a substring in the save locator or an exact helper name
+  --ready <css>     Wait for a visible loaded-state marker in each editor
+  --reopen <text>   Click this exact button on each new tab, including reads
   --cleanup <name>  Retain one awaited cleanup helper after the click
   --dry-run         Check eligibility without writing
   --write           Create a sibling .stateprint.spec file
@@ -23,6 +25,8 @@ function main() {
     options: {
       title: { type: 'string' },
       save: { type: 'string' },
+      ready: { type: 'string' },
+      reopen: { type: 'string' },
       cleanup: { type: 'string' },
       write: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -41,13 +45,14 @@ function main() {
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');
-  const out = generate(readFileSync(input, 'utf8'), values);
+  const out = generate(readFileSync(input, 'utf8'), values, console.error);
+  if (values.reopen) console.error('Check that reopening the editor never submits a change.');
   const dest = input.replace(/\.(spec|test)\.[jt]s$/, (suffix) => '.stateprint' + suffix);
   console.error(
     'Review before running: each check needs a fresh disposable record and a directly reopenable URL.',
   );
   console.error(
-    'Later assertions and cleanup are omitted unless a cleanup helper is explicitly selected.',
+    'Later steps and assertions are omitted. Only explicitly selected cleanup is retained.',
   );
   if (!values.write) {
     console.log('Matched a two-field pattern. Use --write to create ' + dest);

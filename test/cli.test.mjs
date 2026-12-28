@@ -78,10 +78,186 @@ test('declines common credential, creation, modal and per-page setup patterns', 
     source.replace('/profile', '/profile/new'),
     source.replace('const city', "await page.getByText('Edit').click(); const city"),
     source.replace('const city', "await page.route('**', mock); const city"),
-    source.replace('const city', 'const v = process.env.ADMIN_PASSWORD; const city').replace("'Sam'", 'v'),
+    source
+      .replace('const city', 'const v = process.env.ADMIN_PASSWORD; const city')
+      .replace("'Sam'", 'v'),
     source + "\nadminTest('unrelated', async () => {});",
-  ]) assert.throws(() => generate(spec, {}));
-  assert.throws(() => generate(source.replace('removeFixture()', 'removeFixture(later)'), {
-    cleanup: 'removeFixture',
-  }), /Cleanup arguments/);
+  ])
+    assert.throws(() => generate(spec, {}));
+  assert.throws(
+    () =>
+      generate(source.replace('removeFixture()', 'removeFixture(later)'), {
+        cleanup: 'removeFixture',
+      }),
+    /Cleanup arguments/,
+  );
+});
+
+test('rebinds the save button and supports focus, clear and constant text between edits', () => {
+  const spec = source
+    .replace('const city', "const commit = page.getByText('Save'); const city")
+    .replace(
+      "await city.fill('Oslo');",
+      "const target = 'Oslo'; await city.clear(); await city.fill(target);",
+    )
+    .replace(
+      "await page.locator('#name').fill",
+      "await page.locator('#name').click(); await page.locator('#name').fill",
+    )
+    .replace("page.getByRole('button', { name: 'Save' }).click()", 'commit.click()');
+  const out = generate(spec, {});
+  assert.match(out, /const target = 'Oslo';/);
+  assert.match(out, /spSave = async .*page.getByText\('Save'\).click/);
+  assert.doesNotMatch(out, /commit.click|city.clear/);
+});
+
+test('the first save can mix text and checkbox edits and reports omissions', () => {
+  const spec = source.replace(
+    "await city.fill('Oslo');",
+    `
+    await page.getByRole('checkbox', { name: 'Notify' }).uncheck();
+    await page.check('#newsletter');`,
+  );
+  const warnings = [];
+  const out = generate(spec, {}, (warning) => warnings.push(warning));
+  assert.match(out, /spChecks = \[false, true\]/);
+  assert.match(out, /spChanges = \['Sam', false\]/);
+  assert.doesNotMatch(out, /newsletter/);
+  assert.match(warnings[0], /first two/);
+  assert.throws(() => generate(spec.replace('newsletter', 'password'), {}), /credential/);
+  assert.throws(() => generate(spec.replace('checkbox', 'radio'), {}), /Radio/);
+});
+
+test('reopens advanced settings on fresh reads and honors a page save helper', () => {
+  const spec = source
+    .replace(
+      'await city.fill',
+      `
+    await page.getByRole('combobox').first().click();
+    await page.getByRole('option', { name: 'English' }).click();
+    await page.getByRole('button', { name: 'Advanced options' }).click();
+    await city.fill`,
+    )
+    .replace("page.getByRole('button', { name: 'Save' }).click()", 'triggerAutosave(page)');
+  const out = generate(spec, {});
+  assert.match(out, /spReveal = async .*Advanced options/);
+  assert.match(out, /await spReveal\(tab\)/);
+  assert.match(out, /spSave = async .*triggerAutosave\(page\)/);
+  assert.doesNotMatch(out, /English/);
+  assert.throws(() => generate(spec.replace('Advanced options', 'Delete'), {}));
+  assert.throws(() =>
+    generate(spec.replace('triggerAutosave(page)', 'commit(page, id)'), { save: 'commit' }),
+  );
+  assert.match(
+    generate(spec.replace('triggerAutosave', 'commit'), { save: 'commit' }),
+    /await commit\(page\)/,
+  );
+});
+
+test('unwraps a single edit step without copying later steps or mixing separate saves', () => {
+  const spec = source
+    .replace("const city = page.getByLabel('City');", "await test.step('edit', async () => {")
+    .replace('city.fill', "page.getByLabel('City').fill")
+    .replace('await expect(city)', '}); await expect(city)');
+  assert.doesNotMatch(generate(spec, {}), /test\.step/);
+  assert.throws(() =>
+    generate(spec.replace("step('edit', async ()", "step('edit', async (ctx)"), {}),
+  );
+  assert.throws(() =>
+    generate(source.replace('await city.fill', "await page.click('#save'); await city.fill"), {}),
+  );
+  assert.throws(() =>
+    generate(
+      source.replace('await city.fill', "await page.getByText('Next').click(); await city.fill"),
+      {},
+    ),
+  );
+  assert.throws(() => generate(source.replace("test('edit'", "test('Create user'"), {}));
+});
+
+test('prefers the real save button over options and keeps outer constants in an edit step', () => {
+  const step = source
+    .replace("test('edit'", "test('Add details to profile'")
+    .replace('await page.goto', 'await page.evaluate(() => localStorage.clear()); await page.goto')
+    .replace('await page.locator', "await test.step('edit', async () => { await page.locator")
+    .replace('await expect(city)', '}); await expect(city)')
+    .replace(
+      "await page.getByRole('button'",
+      `
+      await page.getByRole('combobox', { name: 'Update interval' }).click();
+      await page.getByRole('option', { name: 'Apply monthly' }).click();
+      await page.getByRole('button'`,
+    );
+  const code = generate(step, {});
+  assert.match(code, /const spSave = async .*name: 'Save'/);
+  assert.doesNotMatch(code, /Update interval|Apply monthly/);
+  assert.throws(
+    () => generate(source.replace("city.fill('Oslo')", "page.check('input[type=radio]')"), {}),
+    /Radio/,
+  );
+});
+
+test('keeps multi-step setup out of read tabs and requires an explicit safe reopen button', () => {
+  const wizard =
+    "const setup = async page => { await page.getByRole('button', { name: 'Continue' }).click(); };\n" +
+    source.replace("await page.goto('/profile');", 'await setup(page);');
+  assert.throws(() => generate(wizard, {}), /step/);
+  const declared = wizard.replace('const setup = async page =>', 'async function setup(page)');
+  assert.throws(() => generate(declared, {}), /step/);
+  assert.throws(() => generate(wizard, { reopen: 'Continue' }), /button/);
+  assert.throws(() => generate(wizard, { reopen: 'Edit' }), /step/);
+  const reload = source.replace(
+    'await removeFixture();',
+    "await page.reload(); await page.getByRole('button', { name: 'Edit profile' }).click();",
+  );
+  assert.throws(() => generate(reload, {}), /reopen/);
+  const code = generate(reload, { reopen: 'Edit profile' });
+  assert.match(
+    code,
+    /await tab.getByRole\("button", \{ name: "Edit profile", exact: true \}\).click/,
+  );
+});
+
+test('a disabled-state assertion can precede a localized save button', () => {
+  const input = source
+    .replace(
+      'const city',
+      "test.setTimeout(25000); const saveButton = page.getByText('Enregistrer'); const city",
+    )
+    .replace(
+      "await page.getByRole('button', { name: 'Save' }).click();",
+      'await expect(saveButton).not.toBeDisabled(); await saveButton.click();',
+    );
+  assert.match(generate(input, {}), /spSave = async .*Enregistrer/);
+  assert.throws(() => generate(input.replace('expect(saveButton)', 'expect(city)'), {}));
+});
+
+test('generated TypeScript works with unchecked indexed access enabled', (t) => {
+  const dir = mkdtempSync(join(process.cwd(), 'test-results-cli-types-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = source.replace('@playwright/test', 'playwright/test');
+  const mixed = input.replace("await city.fill('Oslo')", 'await city.uncheck()');
+  const files = [input, mixed].map((text, i) => {
+    const file = join(dir, 'example' + i + '.ts');
+    writeFileSync(file, generate(text, {}));
+    return file;
+  });
+  const tsc = fileURLToPath(import.meta.resolve('typescript/bin/tsc'));
+  const result = spawnSync(
+    process.execPath,
+    [
+      tsc,
+      '--strict',
+      '--skipLibCheck',
+      '--noUncheckedIndexedAccess',
+      '--noEmit',
+      '--target',
+      'ES2022',
+      '--module',
+      'NodeNext',
+      ...files,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

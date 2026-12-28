@@ -6,7 +6,10 @@ function compiler(): typeof TS {
     try {
       if (require(id + '/package.json').name !== 'typescript') continue;
       const api = require(id);
-      if (typeof api.createSourceFile === 'function' && typeof api.isStringLiteralLike === 'function')
+      if (
+        typeof api.createSourceFile === 'function' &&
+        typeof api.isStringLiteralLike === 'function'
+      )
         return api;
     } catch {
       // The alias allows projects to keep their own TypeScript version.
@@ -16,8 +19,15 @@ function compiler(): typeof TS {
 }
 const ts = compiler();
 
-type Options = { title?: string; save?: string; cleanup?: string };
-type Pair = { fields: string[]; values: string[]; click: string; prefix: string; cleanup: string };
+type Options = { ready?: string; reopen?: string; title?: string; save?: string; cleanup?: string };
+type Pair = {
+  edits: Edit[];
+  reveal: string;
+  partial: boolean;
+  click: string;
+  prefix: string;
+  cleanup: string;
+};
 
 function parse(source: string) {
   const file = ts.createSourceFile('input.ts', source, ts.ScriptTarget.Latest, true);
@@ -42,73 +52,190 @@ function literal(node?: TS.Node) {
 
 const sensitive = /password|secret|token|passcode|credential|api[\s_-]?key|\b(?:pwd|pass|pin)\b/i;
 
-function pair(body: TS.Block, options: Options): Pair {
+type Edit = { field: string; value: string; toggle: boolean };
+
+function role(call: TS.CallExpression | undefined, kind: string) {
+  if (!call || method(call) !== 'click' || call.arguments.length) return;
+  let target = (call.expression as TS.PropertyAccessExpression).expression;
+  if (ts.isCallExpression(target) && ['first', 'nth'].includes(method(target) ?? ''))
+    target = (target.expression as TS.PropertyAccessExpression).expression;
+  if (
+    ts.isCallExpression(target) &&
+    target.expression.getText() === 'page.getByRole' &&
+    literal(target.arguments[0]) === kind
+  )
+    return target;
+}
+
+function pair(body: TS.Block, options: Options, outer?: Map<string, TS.Expression>): Pair {
   const lines = body.statements;
-  const locals = new Map<string, TS.Expression>();
-  const results: Pair[] = [];
-  function locator(expr: TS.Expression): string {
+  const locals = new Map(outer);
+  const edits: Edit[] = [];
+  const moved: string[] = [];
+  let start = -1;
+  let reveal = '';
+  let skipped = false;
+  const file = body.getSourceFile();
+
+  function locator(expr: TS.Expression) {
     const target = ts.isIdentifier(expr) ? locals.get(expr.text) : expr;
-    if (!target || !/^page\s*\./.test(target.getText())) return '';
-    return target.getText();
+    return target && /^page\s*\./.test(target.getText()) ? target.getText() : '';
   }
-  for (const [i, line] of lines.entries()) {
-    if (ts.isVariableStatement(line) && line.declarationList.flags & ts.NodeFlags.Const) {
-      for (const d of line.declarationList.declarations)
-        if (ts.isIdentifier(d.name) && d.initializer) locals.set(d.name.text, d.initializer);
-    }
-    const click = awaited(line);
-    if (!click || !ts.isPropertyAccessExpression(click.expression) || method(click) !== 'click')
-      continue;
-    const button = click.expression.expression;
-    const label = button.getText();
-    if (!label.startsWith('page.') && label !== 'page') continue;
-    const selector = label === 'page' ? literal(click.arguments[0]) : label;
-    if (click.arguments.length !== (label === 'page' ? 1 : 0)) continue;
+
+  function readEdit(call: TS.CallExpression): Edit {
+    const base = (call.expression as TS.PropertyAccessExpression).expression;
+    const direct = base.getText() === 'page';
+    const field =
+      direct && literal(call.arguments[0]) !== undefined
+        ? 'page.locator(' + call.arguments[0]!.getText() + ')'
+        : locator(base);
+    const toggle = method(call) !== 'fill';
+    if (toggle && /(?:['"]radio['"]|type\s*=\s*radio\b)/i.test(field))
+      throw new Error('Radio options are not independent checkboxes.');
+    if (!field || call.arguments.length !== Number(direct) + Number(!toggle))
+      throw new Error('Use page locators or simple locator constants without action options.');
+    if (sensitive.test(field + ' ' + base.getText()))
+      throw new Error('Cannot generate checks for credential fields.');
+    if (toggle) return { field, value: String(method(call) === 'check'), toggle };
+    const value = call.arguments[direct ? 1 : 0]!;
+    const initial = ts.isIdentifier(value) ? locals.get(value.text) : undefined;
+    if (sensitive.test(value.getText() + ' ' + initial?.getText()))
+      throw new Error('Cannot generate checks with sensitive values.');
+    if (literal(value) === undefined && !initial)
+      throw new Error('Use literal text or local constants for field values.');
+    return { field, value: value.getText(), toggle };
+  }
+
+  function setup(end: number) {
+    const prefix = file.text.slice(body.getStart() + 1, end);
     if (
-      !selector ||
-      (options.save
-        ? !selector.includes(options.save)
-        : !/save|update|apply|submit/i.test(selector))
-    )
-      continue;
-    const fills = [awaited(lines[i - 2]), awaited(lines[i - 1])];
-    if (fills.some((c) => method(c) !== 'fill') || method(awaited(lines[i - 3])) === 'fill')
-      continue;
-    const fields: string[] = [],
-      values: string[] = [];
-    for (const call of fills) {
-      if (!call || !ts.isPropertyAccessExpression(call.expression)) break;
-      const base = call.expression.expression;
-      const direct = base.getText() === 'page';
-      const field =
-        direct && literal(call.arguments[0]) !== undefined
-          ? 'page.locator(' + call.arguments[0]!.getText() + ')'
-          : locator(base);
-      const value = call.arguments[direct ? 1 : 0];
-      if (!field || !value || call.arguments.length !== (direct ? 2 : 1)) break;
-      const initial = ts.isIdentifier(value) ? locals.get(value.text)?.getText() : '';
-      if (sensitive.test(value.getText() + ' ' + initial)) break;
-      if (literal(value) === undefined && !(ts.isIdentifier(value) && locals.has(value.text)))
-        break;
-      if (sensitive.test(field + ' ' + base.getText())) break;
-      fields.push(field);
-      values.push(value.getText());
-    }
-    if (fields.length !== 2 || fields[0] === fields[1]) continue;
-    const cleanup = lines
-      .slice(i + 1)
-      .filter((s) => options.cleanup && awaited(s)?.expression.getText() === options.cleanup);
-    if (options.cleanup && cleanup.length !== 1)
-      throw new Error('Expected one matching cleanup call.');
-    const prefix = body.getSourceFile().text.slice(body.getStart() + 1, lines[i - 2]!.getStart());
-    if (
-      /\.(click|fill|press|check|selectOption)\s*\(/.test(prefix) ||
+      /\.(click|fill|press|check|uncheck|selectOption)\s*\(/.test(prefix) ||
       /\/(create|new|register|signup)\b/i.test(prefix)
     )
       throw new Error('Open an existing editor by URL without earlier form actions.');
-    if (cleanup.length) {
-      const args = awaited(cleanup[0])!.arguments;
-      for (const arg of args) {
+    return prefix;
+  }
+
+  for (const [i, line] of lines.entries()) {
+    if (ts.isVariableStatement(line) && line.declarationList.flags & ts.NodeFlags.Const) {
+      for (const d of line.declarationList.declarations) {
+        if (start >= 0 && (!ts.isIdentifier(d.name) || literal(d.initializer) === undefined))
+          throw new Error('Only constant text declarations can move before the first edit.');
+        if (ts.isIdentifier(d.name) && d.initializer) locals.set(d.name.text, d.initializer);
+      }
+      if (start >= 0) moved.push(line.getText() + '\n');
+      continue;
+    }
+    const call = awaited(line);
+    const action = method(call);
+    if (start < 0 && call?.expression.getText() === 'test.step') {
+      const fn = call.arguments[1];
+      if (
+        options.cleanup ||
+        call.arguments.length !== 2 ||
+        literal(call.arguments[0]) === undefined ||
+        !fn ||
+        !ts.isArrowFunction(fn) ||
+        fn.parameters.length ||
+        !ts.isBlock(fn.body) ||
+        !fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ||
+        fn.body.statements.some(
+          (s) => !awaited(s) || awaited(s)?.expression.getText() === 'test.step',
+        )
+      )
+        throw new Error('Use one simple async edit step without local declarations or cleanup.');
+      const inner = pair(fn.body, options, locals);
+      return { ...inner, prefix: setup(line.getStart()) + inner.prefix };
+    }
+    if (call && (action === 'fill' || action === 'check' || action === 'uncheck')) {
+      if (start < 0) start = i;
+      const edit = readEdit(call);
+      if (edits.some((e) => e.field === edit.field))
+        throw new Error('Select two different fields; repeated edits are ambiguous.');
+      edits.push(edit);
+      continue;
+    }
+    // A click or clear on the very next fill target only prepares that input.
+    const next = awaited(lines[i + 1]);
+    if (
+      call &&
+      (action === 'click' || action === 'clear') &&
+      !call.arguments.length &&
+      next &&
+      method(next) === 'fill' &&
+      (call.expression as TS.PropertyAccessExpression).expression.getText() ===
+        (next.expression as TS.PropertyAccessExpression).expression.getText()
+    ) {
+      if (start < 0) start = i;
+      continue;
+    }
+    if (start < 0) continue;
+    if (!call) break;
+    // Playwright auto-waits for an actionable button on each tab.
+    if (next && method(next) === 'click' && ts.isPropertyAccessExpression(next.expression)) {
+      const button = next.expression.expression;
+      if (
+        ts.isIdentifier(button) &&
+        /^await expect\(\w+\)\.(?:not\.toBeDisabled|toBeEnabled)\(\);?$/.test(line.getText()) &&
+        line.getText().startsWith('await expect(' + button.text + ')')
+      )
+        continue;
+    }
+    const helper =
+      ts.isIdentifier(call.expression) &&
+      (options.save
+        ? call.expression.text === options.save
+        : /^(?:trigger|waitFor)AutoSave$/i.test(call.expression.text)) &&
+      call.arguments.length === 1 &&
+      call.arguments[0]?.getText() === 'page';
+    if (helper || action === 'click') {
+      let click = line.getText();
+      if (!helper) {
+        const base = (call.expression as TS.PropertyAccessExpression).expression;
+        const direct = base.getText() === 'page';
+        const label = direct ? literal(call.arguments[0]) : locator(base);
+        if (!label || call.arguments.length !== Number(direct)) break;
+        if (role(call, 'combobox') && role(next, 'option')) {
+          skipped = true;
+          continue;
+        }
+        if (role(call, 'option') && role(awaited(lines[i - 1]), 'combobox')) continue;
+        if (role(call, 'option') || role(call, 'combobox')) break;
+        if (
+          !(options.save
+            ? label.includes(options.save)
+            : /save|update|apply|submit/i.test(label) ||
+              /^save(?:Btn|Button)$/i.test(base.getText()))
+        ) {
+          const config = role(call, 'button')?.arguments[1];
+          if (
+            !reveal &&
+            config &&
+            ts.isObjectLiteralExpression(config) &&
+            config.properties.some(
+              (p) =>
+                ts.isPropertyAssignment(p) &&
+                p.name.getText() === 'name' &&
+                /^advanced( options| settings)?$/i.test(literal(p.initializer) ?? ''),
+            )
+          ) {
+            reveal = line.getText();
+            continue;
+          }
+          break;
+        }
+        if (!direct) click = 'await ' + label + '.click();';
+      }
+      if (edits.length < 2) break;
+      if (!helper && /['"](?:create|register|sign up|log in|delete|remove)\b/i.test(click))
+        throw new Error('Choose an update action for an existing record.');
+      const cleanup = lines
+        .slice(i + 1)
+        .filter((s) => options.cleanup && awaited(s)?.expression.getText() === options.cleanup);
+      if (options.cleanup && cleanup.length !== 1)
+        throw new Error('Expected one matching cleanup call.');
+      const prefix = setup(lines[start]!.getStart()) + moved.join('\n');
+      for (const arg of awaited(cleanup[0])?.arguments ?? []) {
         if (literal(arg) !== undefined) continue;
         if (
           !ts.isIdentifier(arg) ||
@@ -118,21 +245,23 @@ function pair(body: TS.Block, options: Options): Pair {
             'Cleanup arguments must be literals, page, request or earlier constants.',
           );
       }
+      return {
+        edits: edits.slice(0, 2),
+        click,
+        prefix,
+        reveal,
+        partial: skipped || edits.length > 2,
+        cleanup: cleanup[0]?.getText() ?? '',
+      };
     }
-    results.push({
-      fields,
-      values,
-      click: line.getText(),
-      prefix,
-      cleanup: cleanup[0]?.getText() ?? '',
-    });
+    break;
   }
-  if (results.length !== 1)
-    throw new Error('Expected one pair of consecutive text fills followed by a save click.');
-  return results[0]!;
+  throw new Error(
+    'Expected two independent fields and a single save. Check for navigation, dialogs or separate saves.',
+  );
 }
 
-export function generate(source: string, options: Options) {
+export function generate(source: string, options: Options, warn?: (message: string) => void) {
   const file = parse(source);
   const tests: TS.CallExpression[] = [];
   function visit(node: TS.Node) {
@@ -149,7 +278,7 @@ export function generate(source: string, options: Options) {
       if (name === 'test') tests.push(node);
       else if (
         name.startsWith('test.') &&
-        !/^test\.(describe|beforeAll|afterAll|beforeEach|afterEach|use|describe\.configure)$/.test(
+        !/^test\.(setTimeout|step|describe|beforeAll|afterAll|beforeEach|afterEach|use|describe\.configure)$/.test(
           name,
         )
       )
@@ -178,14 +307,19 @@ export function generate(source: string, options: Options) {
     !fn.parameters.some(
       (p) =>
         ts.isObjectBindingPattern(p.name) &&
-        p.name.elements.some((e) => e.name.getText() === 'page'),
+        p.name.elements.some(
+          (e) =>
+            e.name.getText() === 'page' && (!e.propertyName || e.propertyName.getText() === 'page'),
+        ),
     )
   )
     throw new Error('Expected a page fixture.');
   if (!/\bexpect\b/.test(source)) throw new Error('The spec must provide Playwright expect.');
+  if (/^(?:create|register|sign up)\b/i.test(title.trim()))
+    throw new Error('Choose an edit test, not a creation flow.');
   const plan = pair(fn.body, options);
   if (
-    /\bsp(?:Original|URL|Fields|Save|Changes|Fill|Read|Open|Fresh|First|Overlap)\b/.test(
+    /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Fresh|First|Overlap)\b/.test(
       plan.prefix,
     )
   )
@@ -198,7 +332,33 @@ export function generate(source: string, options: Options) {
         JSON.stringify('Independent edits from ' + title) +
         ' + " [" + spFirst + (spOverlap ? " stale]" : " serial]")',
     );
-  const replacement = render(header, plan);
+  if (options.reopen && !/^(?:edit|open|show)(?: |$)/i.test(options.reopen))
+    throw new Error('Reopening requires an Edit, Open or Show button that never saves data.');
+  function checkSetup(name: string, node: TS.Node) {
+    if (
+      plan.prefix.includes(name + '(') &&
+      /getByRole\(['"]button['"],\s*\{\s*name:\s*['"](?:Continue|Next)['"]/.test(node.getText())
+    )
+      throw new Error('Setup navigates to another step. Replaying it could change saved data.');
+  }
+  for (const stmt of file.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) checkSetup(stmt.name.text, stmt);
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const d of stmt.declarationList.declarations) {
+      if (
+        ts.isIdentifier(d.name) &&
+        d.initializer &&
+        (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))
+      )
+        checkSetup(d.name.text, d.initializer);
+    }
+  }
+  if (
+    !options.reopen &&
+    /page\.reload\(\)\s*;?\s*await page\.getByRole\(['"]button['"]/.test(fn.body.getText())
+  )
+    throw new Error('This editor needs a button after reload. Use --reopen with its exact name.');
+  const replacement = render(header, plan, options);
   let output = source;
   for (const t of tests.reverse()) {
     if (
@@ -212,57 +372,102 @@ export function generate(source: string, options: Options) {
       output.slice(t.parent.end);
   }
   parse(output);
+  const note = 'Only the first two fields are exercised. Other changes are omitted.';
+  if (plan.partial) warn?.(note);
   return (
-    '// Generated by Stateprint. Review setup, cleanup and saved values before running.\n' + output
+    '// Generated by Stateprint. Review setup, cleanup and saved values before running.\n' +
+    (plan.partial ? '// ' + note + '\n' : '') +
+    output
   );
 }
 
-function render(header: string, plan: Pair) {
+function render(header: string, plan: Pair, { reopen, ready }: Options) {
+  const readiness = ready
+    ? 'await page.locator(' + JSON.stringify(ready) + ').waitFor({ state: "visible" });'
+    : '';
   return `for (const spFirst of [0, 1]) {
   for (const spOverlap of [false, true]) {
     ${header}{${plan.prefix}
       const spOriginal = page;
       const spURL = page.url();
-      const spFields = (page = spOriginal) => [${plan.fields.join(', ')}];
+      const spReveal = async (page = spOriginal) => { ${plan.reveal} ${readiness} };
+      await spReveal();
+      const spFields = (page = spOriginal) => [${plan.edits.map((e) => e.field).join(', ')}];
       const spSave = async (page = spOriginal) => { ${plan.click} };
-      const spChanges = [${plan.values.join(', ')}];
+      const spChanges = [${plan.edits.map((e) => e.value).join(', ')}];
+      const spChecks = [${plan.edits.map((e) => e.toggle).join(', ')}];
       const spFill = async (tab = page, index = 0) => {
         const field = spFields(tab)[index];
         const value = spChanges[index];
-        if (!field || typeof value !== 'string') throw new Error('Expected a text field and a string');
-        await field.fill(value);
+        if (!field) throw new Error('Expected an editable field');
+        if (spChecks[index]) await field.setChecked(Boolean(value));
+        else if (typeof value === 'string') await field.fill(value);
+        else throw new Error('Expected text or a checkbox state');
       };
       const spRead = async (tab = page) =>
-        Promise.all(spFields(tab).map(field => field.inputValue()));
+        Promise.all(spFields(tab).map(async (field, i) => {
+          if (!spChecks[i]) return field.inputValue();
+          if (await field.evaluate(el => {
+            const input = el instanceof HTMLLabelElement ? el.control : el;
+            return input?.matches('input[type=radio], [role=radio]');
+          }))
+            throw new Error('Expected an independent checkbox, not a radio option');
+          return field.isChecked();
+        }));
       const spOpen = async () => {
         const tab = await page.context().newPage();
-        await tab.goto(spURL);
-        return tab;
+        try {
+          await tab.goto(spURL);${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
+          await spReveal(tab);
+          return tab;
+        } catch (error) {
+          await tab.close();
+          throw error;
+        }
       };
-      const spFresh = async (index = 0) => {
-        let values = spChanges.slice();
-        await expect.poll(async () => {
-          const tab = await spOpen();
-          try {
-            values = await spRead(tab);
-            return values[index] === spChanges[index];
-          } finally {
-            await tab.close();
-          }
-        }, { message: 'Save not observed. Check for conflicts or delayed persistence.' }).toBe(true);
-        return values;
+      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
+        let tab = await spOpen();
+        let opened = Date.now();
+        let savedButDifferent = false;
+        try {
+          await expect.poll(async () => {
+            // Give each form time to hydrate. Reopen a stale snapshot if the
+            // latest write is still missing. Never retry the write itself.
+            savedButDifferent = false;
+            const values = await spRead(tab);
+            if (values.every((v, i) => v === expected[i])) return true;
+            savedButDifferent = values[index] === spChanges[index];
+            if (!savedButDifferent && Date.now() - opened >= 1000) {
+              await tab.close();
+              tab = await spOpen();
+              opened = Date.now();
+            }
+            return false;
+          }, { message: 'Save not observed. Check editor re-entry, conflicts or delayed persistence.' }).toBe(true);
+        } catch (error) {
+          if (!savedButDifferent) throw error;
+          throw new Error(first ? 'First save changed other fields' : 'Both independent edits should persist');
+        } finally {
+          await tab.close();
+        }
       };
       try {
         const before = await spRead();
         const last = 1 - spFirst;
+        const saved = before.map((value, i) => i === spFirst ? (spChanges[i] ?? value) : value);
+        ${
+          ready
+            ? ''
+            : `if ([before, saved, spChanges].some(pair => pair.every(v => v === '' || v === false)))
+          throw new Error('An empty form can match this state before loading. Supply --ready with a visible loaded-state selector.');`
+        }
         for (const i of [0, 1]) expect(before[i] !== spChanges[i], 'Use a fresh record with different initial values for every test').toBe(true);
         const early = spOverlap ? await spOpen() : undefined;
         if (early) await expect.poll(async () => (await spRead(early)).every((v, i) => v === before[i])).toBe(true);
         await page.bringToFront();
         await spFill(page, spFirst);
         await spSave();
-        const saved = before.map((value, i) => i === spFirst ? spChanges[i] : value);
-        expect((await spFresh(spFirst)).every((v, i) => v === saved[i]), 'First save changed other fields').toBe(true);
+        await spFresh(spFirst, true, saved);
         const second = early ?? await spOpen();
         await second.bringToFront();
         if (!early) await expect.poll(async () => (await spRead(second)).every((v, i) => v === saved[i])).toBe(true);
@@ -271,8 +476,7 @@ function render(header: string, plan: Pair) {
         await spFill(second, last);
         expect((await spRead(second))[spFirst] === loaded[spFirst], 'Other field changed before save').toBe(true);
         await spSave(second);
-        const end = await spFresh(last);
-        expect(end[spFirst] === spChanges[spFirst], 'Both independent edits should persist').toBe(true);
+        await spFresh(last);
       } finally {
         ${plan.cleanup}
       }
