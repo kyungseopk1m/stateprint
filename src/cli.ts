@@ -11,6 +11,7 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --config <path>   Playwright configuration for exploration
   --edit-line <n>   Start at this input line and repeat earlier setup in each probe
   --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
+  --infer-read            Use the suggested API read after review (explore only)
   --read-helper <name>    Read persisted values with an existing helper (explore only)
   --read-fields <paths>   Comma-separated result paths in input order
   --read-args <names>     Comma-separated arguments (default page, or none)
@@ -38,6 +39,7 @@ async function main() {
     allowPositionals: true,
     options: {
       'edit-line': { type: 'string' },
+      'infer-read': { type: 'boolean' },
       'read-helper': { type: 'string' },
       'read-fields': { type: 'string' },
       'read-args': { type: 'string' },
@@ -84,7 +86,10 @@ async function main() {
     const reader = readOptions(
       values['read-helper'], values['read-fields'], values['read-args'], values['read-id'],
     );
+    if (reader && values['infer-read'])
+      throw new Error('Choose --infer-read or explicit --read-* options.');
     return explore(input, {
+      ...(values['infer-read'] ? { inferRead: true } : {}),
       ...(reader ? { reader } : {}),
       ...values,
       ...(line ? { editLine: Number(line) } : {}),
@@ -98,6 +103,7 @@ async function main() {
     values.json ||
     values['edit-line'] ||
     values['reopen-helper'] ||
+    values['infer-read'] ||
     values['read-helper'] ||
     values['read-args'] ||
     values['read-fields'] ||

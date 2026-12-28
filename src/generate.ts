@@ -1,3 +1,4 @@
+import { findReadAssertion, inferReader } from './infer-reader.js';
 import { validateReader, type ReadHelper } from './read-helper.js';
 import type TS from 'typescript';
 
@@ -33,6 +34,7 @@ export type Options = {
 };
 type Pair = {
   edits: Edit[];
+  tail: readonly TS.Statement[];
   reveal: string;
   partial: boolean;
   click: string;
@@ -63,7 +65,7 @@ function literal(node?: TS.Node) {
 
 const sensitive = /password|secret|token|passcode|credential|api[\s_-]?key|\b(?:pwd|pass|pin)\b/i;
 
-type Edit = { line: number; field: string; value: string; toggle: boolean };
+type Edit = { line: number; field: string; value: string; text?: string; toggle: boolean };
 
 function role(call: TS.CallExpression | undefined, kind: string) {
   if (!call || method(call) !== 'click' || call.arguments.length) return;
@@ -221,7 +223,8 @@ function pair(
       throw new Error('Cannot generate checks with sensitive values.');
     if (literal(value) === undefined && !initial)
       throw new Error('Use literal text or local constants for field values.');
-    return { line, field, value: value.getText(), toggle };
+    const text = literal(value) ?? literal(initial);
+    return { line, field, value: value.getText(), toggle, ...(text === undefined ? {} : { text }) };
   }
 
   function setup(end: number) {
@@ -412,6 +415,7 @@ function pair(
       }
       return {
         edits,
+        tail: lines.slice(i + 1, cleanup.length && cleanup[0] === lines.at(-1) ? -1 : undefined),
         click,
         prefix,
         reveal,
@@ -459,7 +463,12 @@ function groups(fn?: TS.Expression) {
 
 export function titles(source: string) {
   const file = parse(source);
-  const entries: { title: string; line: number; hints: Hint[] }[] = [];
+  const entries: {
+    title: string;
+    line: number;
+    hints: Hint[];
+    assertion: ReturnType<typeof findReadAssertion>;
+  }[] = [];
   function visit(node: TS.Node) {
     if (ts.isCallExpression(node) && node.expression.getText() === 'test') {
       const title = literal(node.arguments[0]);
@@ -468,6 +477,7 @@ export function titles(source: string) {
           title,
           line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
           hints: groups(node.arguments.at(-1)),
+          assertion: findReadAssertion(ts, node.arguments.at(-1), sensitive),
         });
     }
     ts.forEachChild(node, visit);
@@ -487,7 +497,7 @@ export function generate(
   options: Options,
   warn?: (message: string) => void,
   probe?: Probe,
-  inspect?: (lines: number[]) => void,
+  inspect?: (lines: number[], hint?: ReadHelper) => void,
 ) {
   const file = parse(source);
   const tests: TS.CallExpression[] = [];
@@ -578,7 +588,12 @@ export function generate(
     validateReader(ts, options.reader, fn, plan.prefix, plan.edits.length);
     if (!options.reader.id) warn?.('Verify the read helper selects the same record or supply --read-id.');
   }
-  inspect?.(plan.edits.map((edit) => edit.line));
+  inspect?.(
+    plan.edits.map((edit) => edit.line),
+    options.explore && !options.reader
+      ? inferReader(ts, fn, plan.prefix, plan.edits, plan.tail, sensitive)
+      : undefined,
+  );
   plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
     /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Fresh|First|Overlap)\b/.test(

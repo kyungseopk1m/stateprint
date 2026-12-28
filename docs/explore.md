@@ -68,6 +68,65 @@ updates. The CLI stops a child after three minutes. Setup and server startup
 can dominate runtime. Temporary specs are written beside the source and
 removed after each probe. Abrupt termination may require manual cleanup.
 
+## Find a read in an existing test
+
+Start with the original spec. Preview parses the file without loading it.
+
+```sh
+npx stateprint explore tests/profile.spec.ts --json
+```
+
+For example, suppose a test already ends like this.
+
+```ts
+await page.getByLabel('Name').fill(name);
+await page.getByLabel('City').fill('Oslo');
+await page.getByRole('button', { name: 'Save' }).click();
+expect(await getProfile(request, user.id)).toMatchObject({
+  data: { id: user.id, city: 'Oslo', name },
+});
+```
+
+Preview suggests `getProfile(request, user.id)` with `data.name,data.city`
+in **input order** and an ID check against `user.id`. Review the helper's
+implementation and the field paths. A name like `getProfile` cannot tell
+you whether it writes, serves cached data or selects the right record.
+
+- A candidate's `readHint` is a complete mapping for an eligible editor.
+  The default still reads the editor. Pass `--infer-read` to select the
+  suggestion. The CLI recomputes it from the current file on every run.
+  Missing or ambiguous mappings stop execution before the original test.
+  Use the explicit options below separately to override a suggestion.
+- `readAssertion` points to a possible lookup for manual inspection. It
+  may include paths even for a dialog or an array the CLI cannot replay.
+  A click, blur or clock advance can precede a read without saving anything.
+  Repeated checks of one helper can point to its first call. A location
+  alone cannot establish a successful save or a complete field mapping.
+  This diagnostic never authorizes a run.
+
+```sh
+npx stateprint explore tests/profile.spec.ts --infer-read
+# After review, on isolated disposable data
+npx stateprint explore tests/profile.spec.ts --infer-read --run --write
+```
+
+For replay, use a single awaited lookup followed by positive `toBe`,
+`toEqual`, `toStrictEqual` or `toMatchObject` checks. Simple `const`
+aliases, Playwright `APIResponse.json()` and a direct `expect.poll(() => getProfile(...))`
+can work. For a standard Fetch response, return the parsed JSON from the
+helper. Stateprint cannot determine a helper's return type from its name.
+Probes call the helper directly and do not copy polling retries.
+Use a helper that returns fresh data on each invocation. Each input needs
+one distinct match by literal text, local name or boolean. For checkboxes
+and numeric or empty literals a selector string must also name the field.
+Keep the lookup key independent of the values being edited. An asserted
+`id` must belong to a parent of all matched fields. A literal status wait
+such as `await expect(page.getByRole('status')).toHaveText('Saved')` can
+precede the lookup. Other intervening steps can prevent inference. The CLI skips
+computed arguments, repeated values, multiple lookups and partial checks.
+Review JSON before sharing it. Suggestions include code identifiers and
+field paths, without the asserted values.
+
 ## Read saved values through an existing helper
 
 A new tab can show a stale copy even after a successful save. If your test

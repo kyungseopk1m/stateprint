@@ -43,7 +43,8 @@ On `main`, [`stateprint explore`](https://github.com/kyungseopk1m/stateprint/blo
 can run a trusted edit against disposable data, try each field pair in both
 save orders and keep a regression for an observed overwrite. Preview is the
 default. If the editor can show cached data, [reuse a Playwright API helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#read-saved-values-through-an-existing-helper)
-to check the saved record. Execution requires `--run`. This command is also unreleased.
+to check the saved record. Preview can [suggest a mapping from an existing API assertion](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#find-a-read-in-an-existing-test).
+Review it before choosing `--infer-read`. Execution requires `--run`. This command is also unreleased.
 
 ## Test two edits with your own helpers
 

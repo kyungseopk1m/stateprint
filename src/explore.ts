@@ -3,9 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import type { ReadAssertion } from './infer-reader.js';
+import type { ReadHelper } from './read-helper.js';
 import { generate, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
+  inferRead?: boolean;
   project?: string;
   config?: string;
   run?: boolean;
@@ -17,6 +20,8 @@ type Candidate = {
   line: number;
   fields: number[];
   warnings: string[];
+  readHint?: ReadHelper;
+  readAssertion?: ReadAssertion;
   hint?: Partial<Hint>;
   reason?: string;
 };
@@ -114,7 +119,7 @@ export async function explore(input: string, options: Flags) {
   const entries = titles(source).filter(
     (t) => options.title === undefined || t.title === options.title,
   );
-  const candidates: Candidate[] = entries.map(({ line, title, hints }) => {
+  const candidates: Candidate[] = entries.map(({ line, title, hints, assertion }) => {
     const candidate: Candidate = { line, fields: [], warnings: [] };
     try {
       generate(
@@ -122,8 +127,9 @@ export async function explore(input: string, options: Flags) {
         { ...options, title },
         (w) => candidate.warnings.push(w),
         undefined,
-        (lines) => {
+        (lines, reader) => {
           candidate.fields = lines;
+          if (reader) candidate.readHint = reader;
         },
       );
       if (candidate.fields.length > 4)
@@ -159,15 +165,27 @@ export async function explore(input: string, options: Flags) {
         }
       }
     }
+    if (candidate.reason) delete candidate.readHint;
+    else if (options.inferRead && candidate.readHint && !candidate.readHint.id)
+      candidate.warnings.push('Verify the suggested helper always selects the same record.');
+    if (!options.reader && !candidate.readHint && assertion) candidate.readAssertion = assertion;
     return candidate;
   });
-  const eligible = candidates.filter((c) => !c.reason);
+  const editable = candidates.filter((c) => !c.reason);
+  if (options.inferRead) {
+    if (options.run && editable.length > 1)
+      throw new Error('Select one eligible test with --title before running.');
+    for (const candidate of editable)
+      if (!candidate.readHint)
+        candidate.reason = 'No unambiguous read assertion. Supply explicit --read-* options.';
+  }
+  const eligible = editable.filter((c) => !c.reason);
   const results: Result[] = [];
   let baseline = 'not-run';
   let observation = '';
   const issues: { stage: string; reason: string }[] = [];
   function finish(status: string, code: number) {
-    const readSource = options.reader ? 'helper' : 'editor';
+    const readSource = options.reader || options.inferRead ? 'helper' : 'editor';
     if (options.json)
       console.log(JSON.stringify({ status, readSource, candidates, baseline, observation, results, issues }));
     else {
@@ -176,7 +194,23 @@ export async function explore(input: string, options: Flags) {
         console.log(
           'Line ' + c.line + ': ' + (c.reason ?? 'eligible, input lines ' + c.fields.join(', ')),
         );
-      for (const { line, hint } of candidates) {
+      for (const { line, hint, readHint, readAssertion } of candidates) {
+        if (readAssertion) {
+          const { line: readLine, helper, fields } = readAssertion;
+          console.log(
+            'Line ' + line + ': inspect possible read at line ' + readLine + ' (' + helper +
+              (fields ? ' -> ' + fields.join(', ') : '') + '). No runnable mapping.',
+          );
+        }
+        if (readHint) {
+          const { helper, args, fields, id } = readHint;
+          console.log(
+            'Line ' + line +
+              (options.inferRead ? ': inferred reader: ' : ': review before using --infer-read: ') +
+              helper + '(' + args.join(', ') + ') -> ' + fields.join(', ') +
+              (id ? ' (check ' + id.path + '=' + id.expected + ')' : ''),
+          );
+        }
         if (hint)
           console.log(
             'Line ' +
@@ -213,9 +247,13 @@ export async function explore(input: string, options: Flags) {
   if (eligible.length !== 1)
     throw new Error('Select one eligible test with --title before running.');
   const target = eligible[0]!;
-  if (!options.json && (options.reader || options.reopenHelper || options.editLine))
+  if (!options.json && (options.reader || options.inferRead || options.reopenHelper || options.editLine))
     for (const warning of target.warnings) console.error(warning);
-  const selected = { ...options, title: entries[candidates.indexOf(target)]!.title };
+  const selected = {
+    ...options,
+    title: entries[candidates.indexOf(target)]!.title,
+    ...(options.inferRead ? { reader: target.readHint! } : {}),
+  };
   const pairs: [number, number][] = [];
   for (let a = 0; a < target.fields.length; a++)
     for (let b = a + 1; b < target.fields.length; b++) pairs.push([a, b]);

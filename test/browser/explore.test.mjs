@@ -164,7 +164,7 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
       let server;
       test.beforeEach(async () => { server = await startProfile(); });
       test.afterEach(async () => { server.close(); });
-      async function profile(request, url) {
+      async function getProfile(request, url) {
         if ('${name}' === 'unavailable') throw new Error('private endpoint details');
         const response = await request.get(url + '/profile');
         expect(response.ok()).toBe(true);
@@ -189,6 +189,11 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
         await page.getByLabel('Name').fill('Sam');
         await page.getByLabel('City').fill('Oslo');
         await saveProfile(page);
+        ${['ui', 'merged', 'lost'].includes(name) ? `
+          expect(await getProfile(request, server.baseURL)).toMatchObject({
+            id, data: { city: 'Oslo', name: 'Sam' }
+          });
+        ` : ''}
       });`,
     );
     const result = run(
@@ -208,7 +213,7 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   };
   const args = [
     '--read-helper',
-    'profile',
+    'getProfile',
     '--read-args',
     'request,server.baseURL',
     '--read-fields',
@@ -218,7 +223,8 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   ];
   const ui = check('ui', '', [], 3);
   assert.equal(ui.readSource, 'editor');
-  const merged = check('merged', '', args, 0);
+  assert.equal(ui.candidates[0].readHint.helper, 'getProfile');
+  const merged = check('merged', '', ['--infer-read'], 0);
   assert.equal(merged.readSource, 'helper');
   assert.ok(merged.results[0].orders.every((o) => o.stale === 'preserved'));
   const wrong = check('wrong', '', args, 2);
@@ -242,7 +248,7 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
     missing.issues.map((i) => i.reason),
     ['READ_FIELD_MISMATCH', 'READ_FIELD_MISMATCH'],
   );
-  const lost = check('lost', '?full', args, 3);
+  const lost = check('lost', '?full', ['--infer-read'], 3);
   assert.deepEqual(
     readdirSync(cwd)
       .filter((f) => f.includes('.stateprint.'))
