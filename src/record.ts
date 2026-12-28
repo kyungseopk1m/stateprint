@@ -194,7 +194,7 @@ export async function capture(
   url: string,
   edit: (page: Page) => Promise<void>,
   open?: Opener,
-): Promise<Recording> {
+): Promise<{ recording: Recording; target: string }> {
   const page = await visit(context, url, open);
   const clicks: Capture[] = [];
   const writes: Request[] = [];
@@ -247,13 +247,17 @@ export async function capture(
       await fresh.close();
     }
     if (writes.length !== 1) throw new Error('Multiple writes observed.');
+    // The full write URL may carry a token, so keep it out of the saved recording.
     return {
-      fields: click.fields.map(({ css, before, after }) => ({ css, before, after })),
-      button: click.button,
-      keys,
-      url,
-      method: req.method(),
-      path: new URL(req.url()).pathname,
+      target: req.url(),
+      recording: {
+        fields: click.fields.map(({ css, before, after }) => ({ css, before, after })),
+        button: click.button,
+        keys,
+        url,
+        method: req.method(),
+        path: new URL(req.url()).pathname,
+      },
     };
   } finally {
     await page.close();

@@ -8,7 +8,7 @@ import { capture, replay, localUrl } from './record.js';
 import { ConcurrentEditError, type EditCase } from './concurrent.js';
 
 function regression(
-  recording: Awaited<ReturnType<typeof capture>>,
+  recording: Awaited<ReturnType<typeof capture>>['recording'],
   lost: EditCase[],
   helper: string,
 ) {
@@ -26,6 +26,33 @@ const recording = ${JSON.stringify(recording, null, 2)};
 test.describe.configure({ mode: 'default' });
 ${cases.join('\n\n')}
 `;
+}
+
+// Resolves to null on Ctrl+C, Ctrl+D or a closed input so no prompt can hang.
+async function ask(prompt: string) {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await new Promise<string | null>((done) => {
+      rl.once('close', () => done(null));
+      rl.question(prompt).then(done, () => done(null));
+    });
+  } finally {
+    rl.close();
+  }
+}
+
+function summary({ recording, target }: Awaited<ReturnType<typeof capture>>) {
+  const { fields, button, method } = recording;
+  const q = JSON.stringify;
+  return `
+Fields
+${fields.map((f) => `  ${f.css}  ${q(f.before)} -> ${q(f.after)}`).join('\n')}
+Save
+  ${q(button)} sends ${method} ${target}
+
+Stateprint will now save this record up to 12 more times, switching both
+fields between these values. It does not restore the original values.
+Continue? [y/N] `;
 }
 
 export async function record(args: string[]) {
@@ -69,28 +96,30 @@ export async function record(args: string[]) {
     throw new Error('Export edit(page) from the driver.');
   const browser = await chromium.launch({ headless: !!driver });
   let stage = 'setup';
+  const cancelled = new Error('Cancelled.');
   try {
     const context = await browser.newContext({
       ...(v['storage-state'] ? { storageState: v['storage-state'] } : {}),
       ignoreHTTPSErrors: !!v['ignore-https-errors'],
     });
     stage = 'record';
-    const recording = await capture(
+    const captured = await capture(
       context,
       url,
       driver?.edit ??
         (async () => {
-          const rl = createInterface({ input: process.stdin, output: process.stderr });
-          try {
-            await rl.question(
-              'Change two text fields and save once. Press Enter here after the save completes. ',
-            );
-          } finally {
-            rl.close();
-          }
+          const done = await ask(
+            'Change two text fields and save once. Press Enter here after the save completes. ',
+          );
+          if (done === null) throw cancelled;
         }),
       driver?.open,
     );
+    const { recording } = captured;
+    if (!driver) {
+      stage = 'confirm';
+      if (!/^y(es)?$/i.test((await ask(summary(captured)))?.trim() ?? '')) throw cancelled;
+    }
     const lost: EditCase[] = [];
     const results = [];
     for (const side of ['first', 'second'] as const) {
@@ -139,6 +168,11 @@ export async function record(args: string[]) {
     );
     process.exitCode = writeFailed ? 1 : lost.length ? 3 : 0;
   } catch (e) {
+    process.exitCode = 2;
+    if (e === cancelled) {
+      console.log(v.json ? JSON.stringify({ status: 'cancelled', stage }) : 'cancelled');
+      return;
+    }
     const reason =
       e instanceof ConcurrentEditError
         ? e.code
@@ -151,7 +185,6 @@ export async function record(args: string[]) {
     console.log(
       v.json ? JSON.stringify({ status: 'inconclusive', stage, reason }) : stage + ' ' + reason,
     );
-    process.exitCode = 2;
   } finally {
     await browser.close();
   }

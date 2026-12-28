@@ -15,8 +15,14 @@ npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.
 1. Wait for the terminal prompt. In Chromium, change two populated text
    inputs or textareas to distinct nonempty values.
 2. Click Save once, wait for the app to finish and press Enter in the terminal.
-3. Leave the browser alone while Stateprint tries both save orders.
-   A new editor must show both changes before any probe begins.
+3. A new editor must show both changes. The terminal then lists the two
+   fields with their old and new values, the button and the write URL.
+   Type `y` to continue. Any other answer, Ctrl+C or Ctrl+D on an empty
+   line stops without another save. The record keeps the values you
+   demonstrated. The URL is shown in full, including any query.
+4. Leave the browser alone while Stateprint tries both save orders. This
+   saves the record up to 12 more times. A generated regression for both
+   directions saves it up to 6 times per run.
 
 Use a direct loopback URL without credentials, query or fragment. For login
 pass a private Playwright `--storage-state local.json`. Use
@@ -41,8 +47,8 @@ export async function edit(page) {
 npx stateprint record http://localhost:3000/profiles/42 --driver edit.mjs --run --write lost.spec.ts --json
 ```
 
-A trusted driver runs headlessly. Its `edit(page)` runs once. If navigation
-needs a dialog, export an additional `open(page)` to open it after every
+A trusted driver runs headlessly and **skips the confirmation**. Its
+`edit(page)` runs once. If navigation needs a dialog, export an additional `open(page)` to open it after every
 visit. It must always select the same record and wait for loaded values
 without saving. For asynchronously loaded forms, also use this hook to wait
 for a reliable ready marker. Stateprint waits briefly for blank fields, but
@@ -62,7 +68,9 @@ invalidate the comparison.
 - Exit 0 means both orders preserved both edits.
 - Exit 3 means a stale save reverted the first change after its control
   passed. Only those directions go into the optional regression.
-- Exit 2 means the comparison was inconclusive. Exit 1 indicates a CLI error.
+- Exit 2 means the comparison was inconclusive or you cancelled it. With
+  `--json` the status is `inconclusive` or `cancelled`.
+- Exit 1 indicates a CLI error.
 
 Review a generated file and run it with `npx playwright test lost.spec.ts --workers=1`.
 Use the same disposable record and provide authentication and certificate
