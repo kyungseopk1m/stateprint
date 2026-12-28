@@ -51,10 +51,12 @@ for (const mode of ['full', 'patch', 'name only', 'reject']) {
     assert.equal(existsSync(join(cwd, 'lost.spec.ts')), mode === 'full');
     if (expected === 2) {
       assert.equal(report.status, 'inconclusive');
+      assert.equal(report.left, null);
       assert.equal(server.writes.length, 1);
       return;
     }
     assert.equal(report.results.length, 4);
+    assert.deepEqual(report.left, ['original', mode === 'full' ? 'demonstrated' : 'original']);
     if (mode === 'full') {
       const replay = await run(
         cwd,
@@ -193,8 +195,9 @@ const person = `import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 Object.defineProperty(process.stdin, 'isTTY', { value: true });
 const launch = chromium.launch.bind(chromium);
-chromium.launch = async () => {
-  const browser = await launch();
+let demonstrated = false;
+chromium.launch = async (options) => {
+  const browser = await launch({ ...options, headless: true });
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
@@ -207,6 +210,8 @@ chromium.launch = async () => {
       const url = route.request().url().replace('?id=42', '');
       await route.fulfill({ response: await route.fetch({ url }) });
     });
+    if (demonstrated) return context;
+    demonstrated = true;
     context.once('page', (page) => process.once('message', async () => {
       await page.getByLabel('Name').fill('Ada');
       await page.getByLabel('City').fill('York');
@@ -219,17 +224,21 @@ chromium.launch = async () => {
   return browser;
 };`;
 
-for (const [answer, code, writes, revert] of [
+for (const [answer, code, writes, other] of [
   ['y\n', 3, 12],
   // Another client undoes one field while the prompt waits: 1 + 1 + 12.
-  ['y\n', 3, 14, true],
+  ['y\n', 3, 14, 'Lee'],
+  // An unknown value must survive.
+  ['y\n', 2, 2, 'Zoe'],
   ['n\n', 2, 1],
   ['\n', 2, 1],
   [null, 2, 1],
+  ['SIGINT', 130, 1],
 ]) {
   test(
-    'asks before repeating the save: ' + JSON.stringify(answer) + (revert ? ' after a revert' : ''),
+    'asks before repeating the save: ' + JSON.stringify(answer) + (other ? ' after ' + other : ''),
     async (t) => {
+      if (answer === 'SIGINT' && process.platform === 'win32') return t.skip('No SIGINT');
       const server = await startProfile('full');
       const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
       t.after(() => {
@@ -240,7 +249,13 @@ for (const [answer, code, writes, revert] of [
       const child = fork(
         resolve('dist/cli.js'),
         ['record', server.baseURL, '--run', '--json', '--write', 'lost.spec.ts'],
-        { cwd, silent: true, timeout: 60000, execArgv: ['--import', './person.mjs'] },
+        {
+          cwd,
+          silent: true,
+          timeout: 30000,
+          killSignal: 'SIGKILL',
+          execArgv: ['--import', './person.mjs'],
+        },
       );
       let stdout = '';
       let stderr = '';
@@ -253,13 +268,14 @@ for (const [answer, code, writes, revert] of [
           child.send('edit');
         } else if (asked === 1 && stderr.includes('[y/N]')) {
           asked = 2;
-          if (revert)
+          if (other)
             await fetch(server.baseURL + '/profile', {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: 'Lee' }),
+              body: JSON.stringify({ name: other }),
             });
-          if (answer === null) child.stdin.end();
+          if (answer === 'SIGINT') child.kill(answer);
+          else if (answer === null) child.stdin.end();
           else child.stdin.write(answer);
         }
       });
@@ -275,8 +291,119 @@ for (const [answer, code, writes, revert] of [
       assert.match(stderr, /up to 12 more times/);
       if (code === 3) assert.doesNotMatch(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /id=42/);
       assert.doesNotMatch(stdout, /Ada|York|Lee|London/);
-      if (code === 2)
-        assert.deepEqual(JSON.parse(stdout), { status: 'cancelled', stage: 'confirm' });
+      if (code !== 3)
+        assert.deepEqual(
+          JSON.parse(stdout),
+          other
+            ? {
+                status: 'inconclusive',
+                stage: 'serial:first',
+                reason: 'Unexpected starting values.',
+                left: ['changed', 'demonstrated'],
+              }
+            : {
+                status: code === 130 ? 'interrupted' : 'cancelled',
+                stage: 'confirm',
+                left: ['demonstrated', 'demonstrated'],
+              },
+        );
     },
   );
 }
+
+const edit = `export async function edit(page) {
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByLabel('City').fill('York');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByText('Profile saved').waitFor();
+}`;
+
+test('reads the record again after a save gets no response', async (t) => {
+  const server = await startProfile('no reply');
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => {
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  writeFileSync(join(cwd, 'driver.mjs'), edit);
+  const r = await run(
+    cwd,
+    resolve('dist/cli.js'),
+    'record',
+    server.baseURL,
+    '--driver',
+    'driver.mjs',
+    '--run',
+  );
+  assert.equal(r.code, 2, r.stderr + r.stdout);
+  // The server applied the save even though the browser never heard back.
+  assert.equal(server.writes.length, 2);
+  assert.match(r.stdout, /^serial:first Write failed\./);
+  assert.match(r.stdout, /slow save may still/);
+  assert.match(r.stdout, /\n {2}name {2}original\n {2}city {2}demonstrated\n$/);
+  assert.doesNotMatch(r.stdout, /Ada|York|Lee|London/);
+});
+
+test(
+  'reports what is left after an interrupt',
+  { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
+  async (t) => {
+    const server = await startProfile('full');
+    const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+    t.after(() => {
+      server.close();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    writeFileSync(join(cwd, 'driver.mjs'), edit);
+    const child = fork(
+      resolve('dist/cli.js'),
+      ['record', server.baseURL, '--driver', 'driver.mjs', '--run', '--json'],
+      { cwd, silent: true, timeout: 30000, killSignal: 'SIGKILL' },
+    );
+    let stdout = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    const closed = new Promise((done) => child.on('close', done));
+    while (server.writes.length < 2 && child.exitCode === null && child.signalCode === null)
+      await new Promise((done) => setTimeout(done, 10));
+    child.kill('SIGINT');
+    assert.equal(await closed, 130, stdout);
+    assert.equal(server.writes.length, 2);
+    assert.deepEqual(JSON.parse(stdout), {
+      status: 'interrupted',
+      stage: 'serial:first',
+      left: ['original', 'demonstrated'],
+    });
+  },
+);
+
+test(
+  'keeps an interrupt during the final read',
+  { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
+  async (t) => {
+    const server = await startProfile('full');
+    const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+    t.after(() => {
+      server.close();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    // The regression file is written just before the final read.
+    writeFileSync(
+      join(cwd, 'driver.mjs'),
+      `import { existsSync } from 'node:fs';
+export async function open(page) {
+  if (!existsSync('lost.spec.ts')) return;
+  process.kill(process.pid, 'SIGINT');
+  await page.waitForTimeout(5000);
+}
+` + edit,
+    );
+    const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts'];
+    const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
+    assert.equal(r.code, 130, r.stderr + r.stdout);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.status, 'interrupted');
+    assert.equal(report.results.length, 4);
+    assert.equal(report.written, true);
+    assert.equal(report.left, null);
+  },
+);

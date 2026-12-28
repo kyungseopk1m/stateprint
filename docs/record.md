@@ -18,8 +18,7 @@ npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.
 3. A new editor must show both changes. The terminal then lists the two
    fields with their old and new values, the button and the write URL.
    Type `y` to continue. Any other answer, Ctrl+C or Ctrl+D on an empty
-   line stops without another save. The record keeps the values you
-   demonstrated. The URL is shown in full, including any query.
+   line stops without another save. The URL is shown in full, including any query.
 4. Leave the browser alone while Stateprint tries both save orders. This
    saves the record up to 12 more times. A generated regression for both
    directions saves it up to 6 times per run.
@@ -55,6 +54,28 @@ for a reliable ready marker. Stateprint waits briefly for blank fields, but
 a placeholder value can appear before the real data. The generated spec imports that opener from the driver.
 Keep the module free of top-level side effects.
 
+## Check what is left
+
+Stateprint **does not restore the record**, because a restoring save could
+overwrite a change made by someone else. It opens the editor once more
+without saving and lists each field as
+
+- `original`, the value before your demonstration
+- `demonstrated`, the value you saved
+- `changed`, any other value
+
+With `--json` the same states are in `left`, in the order you edited the
+fields. `null` means Stateprint could not read them. This includes a failed or
+cancelled demonstration, which may already have saved. Only the two recorded
+fields are checked, so reset the fixture if a save also changes derived data.
+
+If either field holds an unknown value before a scenario, the run stops with
+`Unexpected starting values.` and leaves it alone. A change made by someone
+else **during** a scenario can still be overwritten. Ctrl+C during the run
+stops further saves before this check. After an `inconclusive` or
+`interrupted` run, a save already sent can still finish later, so the listed
+states may be out of date.
+
 ## Read the result
 
 Each scenario starts with the two demonstrated values. Stateprint resets
@@ -70,6 +91,7 @@ invalidate the comparison.
   passed. Only those directions go into the optional regression.
 - Exit 2 means the comparison was inconclusive or you cancelled it. With
   `--json` the status is `inconclusive` or `cancelled`.
+- Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error.
 
 Review a generated file and run it with `npx playwright test lost.spec.ts --workers=1`.

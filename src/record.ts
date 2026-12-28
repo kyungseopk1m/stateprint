@@ -264,6 +264,21 @@ export async function capture(
   }
 }
 
+/** Read which of the recorded values each field holds. Never saves. */
+export async function leftover(context: BrowserContext, r: Recording, open?: Opener) {
+  const page = await visit(context, r.url, open);
+  try {
+    const states: ('original' | 'demonstrated' | 'changed')[] = [];
+    for (const f of r.fields) {
+      const value = await input(page, f);
+      states.push(value === f.before ? 'original' : value === f.after ? 'demonstrated' : 'changed');
+    }
+    return states;
+  } finally {
+    await page.close();
+  }
+}
+
 export async function replay(
   context: BrowserContext,
   r: Recording,

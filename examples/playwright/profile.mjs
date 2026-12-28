@@ -64,6 +64,7 @@ export async function startProfile(outcome = 'save') {
     if (outcome === 'reject') return res.end(JSON.stringify({ error: 'Invalid profile' }));
     if (outcome === 'name only') delete edits.city;
     Object.assign(profile, edits);
+    if (outcome === 'no reply' && writes.length > 1) return;
     res.end(JSON.stringify({ ok: true }));
   });
   server.listen(0, '127.0.0.1');

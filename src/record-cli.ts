@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, statSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { capture, replay, localUrl } from './record.js';
+import { capture, leftover, replay, localUrl } from './record.js';
 import { ConcurrentEditError, type EditCase } from './concurrent.js';
 
 function regression(
@@ -29,12 +29,12 @@ ${cases.join('\n\n')}
 }
 
 // Resolves to null on Ctrl+C, Ctrl+D or a closed input so no prompt can hang.
-async function ask(prompt: string) {
+async function ask(prompt: string, signal: AbortSignal) {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     return await new Promise<string | null>((done) => {
       rl.once('close', () => done(null));
-      rl.question(prompt).then(done, () => done(null));
+      rl.question(prompt, { signal }).then(done, () => done(null));
     });
   } finally {
     rl.close();
@@ -94,22 +94,62 @@ export async function record(args: string[]) {
   const driver = v.driver ? await import(pathToFileURL(resolve(v.driver)).href) : undefined;
   if (driver && typeof driver.edit !== 'function')
     throw new Error('Export edit(page) from the driver.');
-  const browser = await chromium.launch({ headless: !!driver });
+  const browser = await chromium.launch({ headless: !!driver, handleSIGINT: false });
   let stage = 'setup';
   const cancelled = new Error('Cancelled.');
-  try {
-    const context = await browser.newContext({
+  const newContext = () =>
+    browser.newContext({
       ...(v['storage-state'] ? { storageState: v['storage-state'] } : {}),
       ignoreHTTPSErrors: !!v['ignore-https-errors'],
     });
+  let context: Awaited<ReturnType<typeof newContext>> | undefined;
+  let captured: Awaited<ReturnType<typeof capture>> | undefined;
+  const interrupt = new AbortController();
+  const { signal } = interrupt;
+  // Closing the context stops further saves. A second Ctrl+C exits at once.
+  process.once('SIGINT', () => {
+    interrupt.abort();
+    // The same signal may already have closed the browser.
+    (context ?? browser).close().catch(() => {});
+  });
+  async function finish(text: string, report: object) {
+    const early = signal.aborted;
+    let left: Awaited<ReturnType<typeof leftover>> | null = null;
+    try {
+      if (captured && context)
+        left = await leftover(
+          signal.aborted ? await newContext() : context,
+          captured.recording,
+          driver?.open,
+        );
+    } catch {
+      // Keep the result. The missing values are reported below.
+    }
+    if (signal.aborted && !early) {
+      process.exitCode = 130;
+      text += '\nInterrupted during the final read.';
+      report = { ...report, status: 'interrupted' };
+    }
+    if (v.json) return console.log(JSON.stringify({ ...report, left }));
+    console.log(text);
+    console.log(
+      left
+        ? 'Left in the record, not restored\n' +
+            left.map((state, i) => `  ${captured!.recording.keys[i]}  ${state}`).join('\n')
+        : 'Could not read what is left in the record. Check it before using it again.',
+    );
+  }
+  try {
+    context = await newContext();
     stage = 'record';
-    const captured = await capture(
+    captured = await capture(
       context,
       url,
       driver?.edit ??
         (async () => {
           const done = await ask(
             'Change two text fields and save once. Press Enter here after the save completes. ',
+            signal,
           );
           if (done === null) throw cancelled;
         }),
@@ -118,7 +158,7 @@ export async function record(args: string[]) {
     const { recording } = captured;
     if (!driver) {
       stage = 'confirm';
-      if (!/^y(es)?$/i.test((await ask(summary(captured)))?.trim() ?? '')) throw cancelled;
+      if (!/^y(es)?$/i.test((await ask(summary(captured), signal))?.trim() ?? '')) throw cancelled;
     }
     const lost: EditCase[] = [];
     const results = [];
@@ -156,35 +196,29 @@ export async function record(args: string[]) {
       }
     }
     const status = lost.length ? 'possible-overwrite' : 'preserved';
-    console.log(
-      v.json
-        ? JSON.stringify({
-            status,
-            method: recording.method,
-            results,
-            written: !!v.write && !!lost.length && !writeFailed,
-          })
-        : status + ' (' + recording.method + ')',
-    );
     process.exitCode = writeFailed ? 1 : lost.length ? 3 : 0;
+    await finish(status + ' (' + recording.method + ')', {
+      status,
+      method: recording.method,
+      results,
+      written: !!v.write && !!lost.length && !writeFailed,
+    });
   } catch (e) {
-    process.exitCode = 2;
-    if (e === cancelled) {
-      console.log(v.json ? JSON.stringify({ status: 'cancelled', stage }) : 'cancelled');
-      return;
-    }
+    process.exitCode = signal.aborted ? 130 : 2;
+    const slow = '\nA slow save may still finish after this check.';
+    if (signal.aborted)
+      return await finish(stage + ' interrupted' + slow, { status: 'interrupted', stage });
+    if (e === cancelled) return await finish('cancelled', { status: 'cancelled', stage });
     const reason =
       e instanceof ConcurrentEditError
         ? e.code
         : e instanceof Error &&
-            /^(Write rejected due to a conflict|Multiple writes observed|Unexpected write before submission|Expected two identifiable|Use two distinct|Recorded changes did not persist|No unique successful)/.test(
+            /^(Write rejected due to a conflict|Multiple writes observed|Unexpected write before submission|Expected two identifiable|Use two distinct|Recorded changes did not persist|No unique successful|Unexpected starting values|Reset failed|Write failed)/.test(
               e.message,
             )
           ? e.message
           : 'Could not verify this step.';
-    console.log(
-      v.json ? JSON.stringify({ status: 'inconclusive', stage, reason }) : stage + ' ' + reason,
-    );
+    await finish(stage + ' ' + reason + slow, { status: 'inconclusive', stage, reason });
   } finally {
     await browser.close();
   }
