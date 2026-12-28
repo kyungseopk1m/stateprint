@@ -5,7 +5,7 @@ function inputValue(value) {
   return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 }
 
-function editor(profile) {
+function editor(profile, fullWrite) {
   return `
     <label>Name <input name="name" value="${inputValue(profile.name)}"></label>
     <label>City <input name="city" value="${inputValue(profile.city)}"></label>
@@ -13,7 +13,7 @@ function editor(profile) {
     <p role="status"></p>
     <script>
       document.querySelector('button').onclick = async () => {
-        const full = location.search === '?full';
+        const full = ${fullWrite} || location.search === '?full';
         const edits = {};
         for (const input of document.querySelectorAll('input')) {
           if (full || input.value !== input.defaultValue) edits[input.name] = input.value;
@@ -36,7 +36,7 @@ export async function startProfile(outcome = 'save') {
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/' || req.url === '/?full') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      return res.end(editor(profile));
+      return res.end(editor(profile, outcome === 'full'));
     }
     if (req.url !== '/profile') return res.writeHead(404).end();
     res.setHeader('Content-Type', 'application/json');

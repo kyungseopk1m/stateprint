@@ -1,0 +1,352 @@
+import type { BrowserContext, Page, Request } from 'playwright';
+import { concurrentEdit, type EditCase } from './concurrent.js';
+
+type Field = { css: string; before: string; after: string };
+type Capture = { fields: Field[]; button: string };
+type Recording = Capture & { url: string; method: string; path: string; keys: string[] };
+type Opener = (page: Page) => Promise<void>;
+
+export function localUrl(input: string) {
+  const u = new URL(input);
+  if (
+    !['http:', 'https:'].includes(u.protocol) ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash
+  )
+    throw new Error('Use a loopback editor URL without credentials, query or fragment.');
+  return u;
+}
+
+async function visit(context: BrowserContext, url: string, open?: Opener) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    if (new URL(page.url()).origin !== localUrl(url).origin) throw new Error('Unexpected origin.');
+    await open?.(page);
+    if (new URL(page.url()).origin !== localUrl(url).origin) throw new Error('Unexpected origin.');
+    return page;
+  } catch (e) {
+    await page.close();
+    throw e;
+  }
+}
+
+// Install only after navigation and any setup or login steps.
+function listen() {
+  const originals = new WeakMap<Element, string>();
+  const edits = new Map<Element, Field>();
+  let blocked = false;
+  function remember(event: Event) {
+    const el = event.target;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (!originals.has(el)) originals.set(el, el.value);
+    }
+  }
+  document.addEventListener('focusin', remember, true);
+  document.addEventListener('beforeinput', remember, true);
+  document.addEventListener(
+    'input',
+    (event) => {
+      const el = event.target;
+      if (
+        !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+        !originals.has(el) ||
+        !(
+          el instanceof HTMLTextAreaElement ||
+          ['text', 'email', 'number', 'url', 'tel'].includes(el.type)
+        ) ||
+        /password|passwd|passphrase|secret|token|credential|passcode|api[ _-]?key|authorization|cookie|one-time-code|cc-|(?:^|[^a-z0-9])(pin|pwd|otp|ssn)(?:$|[^a-z0-9])/i.test(
+          [
+            el.name,
+            el.id,
+            el.placeholder,
+            el.autocomplete,
+            el.getAttribute('aria-label'),
+            ...Array.from(el.labels ?? [], (l) => l.textContent),
+          ].join(' '),
+        )
+      ) {
+        blocked = true;
+        return;
+      }
+      const css = ['name', 'data-testid', 'placeholder', 'aria-label', 'id']
+        .flatMap((attr) => {
+          const v = el.getAttribute(attr);
+          return v ? [el.localName + '[' + attr + '="' + CSS.escape(v) + '"]'] : [];
+        })
+        .find((sel) => document.querySelectorAll(sel).length === 1);
+      if (!css) {
+        blocked = true;
+        return;
+      }
+      const before = originals.get(el)!;
+      if (el.value === before) edits.delete(el);
+      else edits.set(el, { css, before, after: el.value });
+    },
+    true,
+  );
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (!(event.target instanceof Element)) return;
+      const btn = event.target.closest('button,input[type=submit],[role=button]');
+      if (!btn) return;
+      const button = (
+        btn instanceof HTMLInputElement
+          ? btn.value
+          : btn.getAttribute('aria-label') || btn.textContent || ''
+      )
+        .trim()
+        .replace(/\s+/g, ' ');
+      const valid =
+        !blocked &&
+        edits.size === 2 &&
+        Array.from(edits).every(
+          ([el, f]) =>
+            document.querySelector(f.css) === el && (el as HTMLInputElement).value === f.after,
+        );
+      const send = (window as unknown as { spRecord: (capture: Capture) => void }).spRecord;
+      send({ button, fields: valid ? [...edits.values()] : [] });
+    },
+    true,
+  );
+}
+function payload(req: Request) {
+  const mime = req.headers()['content-type']?.split(';')[0]?.trim();
+  const data = req.postData();
+  if (!data || data.length > 262144) return [];
+  if (mime === 'application/x-www-form-urlencoded') return [...new URLSearchParams(data)];
+  if (mime !== 'application/json') return [];
+  const body = JSON.parse(data);
+  return body && typeof body === 'object' && !Array.isArray(body) ? Object.entries(body) : [];
+}
+function matches(
+  page: Page,
+  request: Request,
+  origin: string,
+  values: string[],
+  expected?: string[],
+) {
+  try {
+    if (
+      !['POST', 'PUT', 'PATCH'].includes(request.method()) ||
+      request.redirectedFrom() ||
+      request.frame() !== page.mainFrame() ||
+      new URL(request.url()).origin !== origin
+    )
+      return false;
+    const entries = payload(request);
+    const keys = values.map((value, i) =>
+      entries.filter(([k, v]) => v === value && (!expected || expected[i] === k)),
+    );
+    return (
+      keys.every(
+        (k) => k.length === 1 && entries.filter(([key]) => key === k[0]![0]).length === 1,
+      ) && new Set(keys.map((k) => k[0]![0])).size === values.length
+    );
+  } catch {
+    return false;
+  }
+}
+function isWrite(request: Request, origin: string) {
+  return (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) &&
+    new URL(request.url()).origin === origin
+  );
+}
+
+async function input(page: Page, field: Field) {
+  const control = page.locator(field.css);
+  // Some editors render empty controls before loading their model.
+  const end = Date.now() + 2000;
+  let value = await control.inputValue();
+  while (value === '' && Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    value = await control.inputValue();
+  }
+  return value;
+}
+
+async function accepted(request: Request) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const response = await Promise.race([
+    request.response(),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 8000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (!response || response.fromServiceWorker()) return false;
+  if ([409, 412].includes(response.status())) throw new Error('Write rejected due to a conflict.');
+  if (response.ok()) return true;
+  const location = response.headers().location;
+  return (
+    [302, 303].includes(response.status()) &&
+    !!location &&
+    new URL(location, request.url()).origin === new URL(request.url()).origin
+  );
+}
+export async function capture(
+  context: BrowserContext,
+  url: string,
+  edit: (page: Page) => Promise<void>,
+  open?: Opener,
+): Promise<Recording> {
+  const page = await visit(context, url, open);
+  const clicks: Capture[] = [];
+  const writes: Request[] = [];
+  const early = new Set<Request>();
+  try {
+    await page.exposeBinding('spRecord', ({ frame }, value: Capture) => {
+      if (frame === page.mainFrame()) clicks.push(value);
+    });
+    await page.evaluate(listen);
+    page.on('request', (r) => {
+      if (isWrite(r, new URL(url).origin)) {
+        if (!clicks.length) early.add(r);
+        writes.push(r);
+      }
+    });
+    await edit(page);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const click = clicks[0];
+    if (
+      clicks.length !== 1 ||
+      !click ||
+      click.fields.length !== 2 ||
+      !/^(save|update|apply|submit)\b/i.test(click.button)
+    )
+      throw new Error('Expected two identifiable text fields and one Save click.');
+    const values = click.fields.map((f) => f.after);
+    if (
+      values.some((v) => !v) ||
+      click.fields.some((f) => !f.before || f.before === f.after) ||
+      new Set(values).size !== 2 ||
+      new Set(click.fields.map((f) => f.css)).size !== 2
+    )
+      throw new Error('Use two distinct values and controls.');
+    const req = writes[0];
+    if (
+      !req ||
+      early.has(req) ||
+      !matches(page, req, new URL(url).origin, values) ||
+      !(await accepted(req)) ||
+      writes.length !== 1
+    )
+      throw new Error('No unique successful write for these fields.');
+    const keys = values.map((value) => payload(req).find(([, v]) => v === value)![0]);
+    const fresh = await visit(context, url, open);
+    try {
+      for (const f of click.fields)
+        if ((await input(fresh, f)) !== f.after)
+          throw new Error('Recorded changes did not persist.');
+    } finally {
+      await fresh.close();
+    }
+    if (writes.length !== 1) throw new Error('Multiple writes observed.');
+    return {
+      fields: click.fields.map(({ css, before, after }) => ({ css, before, after })),
+      button: click.button,
+      keys,
+      url,
+      method: req.method(),
+      path: new URL(req.url()).pathname,
+    };
+  } finally {
+    await page.close();
+  }
+}
+
+export async function replay(
+  context: BrowserContext,
+  r: Recording,
+  scenario: EditCase,
+  open?: Opener,
+) {
+  const origin = localUrl(r.url).origin;
+  const [a, b] = r.fields;
+  if (!a || !b || r.keys?.length !== 2) throw new Error('Expected two fields.');
+  const writes = new WeakMap<Page, Request[]>();
+  const load = async () => {
+    const page = await visit(context, r.url, open);
+    const seen: Request[] = [];
+    page.on('request', (request) => {
+      if (isWrite(request, origin)) seen.push(request);
+    });
+    writes.set(page, seen);
+    return page;
+  };
+  const inspect = async (p: Page) => ({
+    a: await input(p, a),
+    b: await input(p, b),
+  });
+  async function read() {
+    const p = await load();
+    try {
+      return await inspect(p);
+    } finally {
+      await p.close();
+    }
+  }
+  async function save(p: Page, changes: [Field, string][]) {
+    const values = changes.map(([, v]) => v);
+    const keys = changes.map(([f]) => r.keys[r.fields.indexOf(f)]!);
+    if (new URL(p.url()).origin !== origin) throw new Error('Unexpected origin.');
+    const seen = writes.get(p)!;
+    if (seen.length) throw new Error('Unexpected write before submission.');
+    const [write] = await Promise.all([
+      p.waitForRequest((q) => isWrite(q, origin)),
+      p.getByRole('button', { name: r.button, exact: true }).click(),
+    ]);
+    if (
+      write.method() !== r.method ||
+      new URL(write.url()).pathname !== r.path ||
+      !matches(p, write, origin, values, keys) ||
+      !(await accepted(write))
+    )
+      throw new Error('Write failed.');
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (seen.length !== 1) throw new Error('Multiple writes observed.');
+  }
+  // Reuse only a disposable record in one of the four known states.
+  const p = await load();
+  try {
+    const state = await inspect(p);
+    if (![a.before, a.after].includes(state.a) || ![b.before, b.after].includes(state.b))
+      throw new Error('Unexpected starting values.');
+    const changed: [Field, string][] = [];
+    for (const [key, f] of [
+      ['a', a],
+      ['b', b],
+    ] as const) {
+      if (state[key] !== f.after) {
+        await p.locator(f.css).fill(f.after);
+        changed.push([f, f.after]);
+      }
+    }
+    if (changed.length) await save(p, changed);
+  } finally {
+    await p.close();
+  }
+  const baseline = await read();
+  if (baseline.a !== a.after || baseline.b !== b.after) throw new Error('Reset failed.');
+  const change = (field: 'a' | 'b', f: Field) => ({
+    field,
+    value: f.before,
+    fill: (page: Page) => page.locator(f.css).fill(f.before),
+    save: (page: Page) => save(page, [[f, f.before]]),
+  });
+  return concurrentEdit({
+    scenario,
+    confirmAfterMs: 250,
+    open: load,
+    inspect,
+    read,
+    first: change('a', a),
+    second: change('b', b),
+    close: (page) => page.close(),
+  });
+}

@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
+       stateprint record <loopback-url> --run [--write lost.spec.ts] [--help]
        stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
   --dom             Verify two changed inputs in a successful save request before replay
   --runtime         Observe one original test before deriving probes (requires --title and --run)
@@ -24,7 +25,7 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --read-id <path=name>   Require the returned record ID to match a setup value
   --json            Emit the exploration report as JSON
 
-Both commands default to preview. Generate never runs the source.
+Generate and explore default to preview. Generate never runs the source.
 Run dependent Playwright projects first. Explore skips project dependencies.
 Explore --run executes the original and derived tests against disposable data.
 Explore --run --write keeps only stale regressions with passing controls.
@@ -41,6 +42,10 @@ Explore --run --write keeps only stale regressions with passing controls.
 Use only trusted specs with disposable data. Review generated tests before running.`;
 
 async function main() {
+  if (process.argv[2] === 'record') {
+    const { record } = await import('./record-cli.js');
+    return record(process.argv.slice(3));
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

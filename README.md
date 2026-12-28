@@ -16,6 +16,12 @@ Requires Node.js 22 or later. The assertion library includes TypeScript types an
 For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
 
+## Record a local edit (experimental, unreleased)
+
+[Record one save](docs/record.md) to try both edit orders and keep a
+regression for a lost update. Use only disposable local data. The recorder
+makes repeated writes and the generated test contains the field values.
+
 ## Generate a two-tab check (experimental)
 
 Can an old editor undo a newer save? Start with a Playwright test that

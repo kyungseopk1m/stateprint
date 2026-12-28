@@ -1,0 +1,82 @@
+# Record one edit
+
+Use this experimental command with a **trusted local app and a disposable record**.
+One demonstration starts a series of real writes. It can overwrite data, run
+webhooks and leave the record changed even on failure. Disable external
+integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
+
+Install Playwright and a build of Stateprint with the record command in the
+test project. Install Chromium with `npx playwright install chromium`.
+
+```sh
+npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.ts
+```
+
+1. Wait for the terminal prompt. In Chromium, change two populated text
+   inputs or textareas to distinct nonempty values.
+2. Click Save once, wait for the app to finish and press Enter in the terminal.
+3. Leave the browser alone while Stateprint tries both save orders.
+   A new editor must show both changes before any probe begins.
+
+Use a direct loopback URL without credentials, query or fragment. For login
+pass a private Playwright `--storage-state local.json`. Use
+`--ignore-https-errors` only for a local test certificate.
+Never record secrets or personal data. The optional new spec includes the URL,
+write path, field names, selectors and **both old and new values** in plain
+text. Review it locally. The CLI does not copy browser state into the spec.
+
+## Repeat the demonstration in CI
+
+```js
+// edit.mjs
+export async function edit(page) {
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByLabel('City').fill('York');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByText('Profile saved').waitFor();
+}
+```
+
+```sh
+npx stateprint record http://localhost:3000/profiles/42 --driver edit.mjs --run --write lost.spec.ts --json
+```
+
+A trusted driver runs headlessly. Its `edit(page)` runs once. If navigation
+needs a dialog, export an additional `open(page)` to open it after every
+visit. It must always select the same record and wait for loaded values
+without saving. For asynchronously loaded forms, also use this hook to wait
+for a reliable ready marker. Stateprint waits briefly for blank fields, but
+a placeholder value can appear before the real data. The generated spec imports that opener from the driver.
+Keep the module free of top-level side effects.
+
+## Read the result
+
+Each scenario starts with the two demonstrated values. Stateprint resets
+them between cases and edits one field per tab back to its previous value.
+In the control, the second tab opens after the first save. In the stale
+case both tabs open before either save. Fresh editors check the result.
+The browser reads are evidence of visible state, not an independent database
+check. Background sync, caching or a different record at the same URL can
+invalidate the comparison.
+
+- Exit 0 means both orders preserved both edits.
+- Exit 3 means a stale save reverted the first change after its control
+  passed. Only those directions go into the optional regression.
+- Exit 2 means the comparison was inconclusive. Exit 1 indicates a CLI error.
+
+Review a generated file and run it with `npx playwright test lost.spec.ts --workers=1`.
+Use the same disposable record and provide authentication and certificate
+settings separately through Playwright. A reproduced overwrite fails with
+`OVERWRITTEN`. If the app fixes the loss by rejecting stale writes with
+409 or 412, record reports a conflict and the test still fails. Adapt the
+test to assert the expected rejection and the retained data. No existing file is replaced.
+
+The recorder needs unique, stable controls and one button whose name starts
+with Save, Update, Apply or Submit. It matches both values in one same-origin
+POST, PUT or PATCH with top-level JSON strings or URL-encoded fields. It
+accepts a successful response or a same-origin 302 or 303 followed by the
+fresh editor check. Nested data, transformed values, autosaves, additional
+controls and dynamic selectors can prevent a match. Additional same-origin
+writes during capture or the replay save window stop the check. Replay
+waits 350 ms after the response and reads again after a successful check.
+Writes delayed beyond observation can still escape detection.
