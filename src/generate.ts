@@ -1,3 +1,4 @@
+import { splitInputs } from './edit-helper.js';
 import { editorCalls, factoryImport, type EditorPlan } from './editor.js';
 import { findReadAssertion, inferReader } from './infer-reader.js';
 import { validateReader, type ReadHelper } from './read-helper.js';
@@ -25,6 +26,8 @@ const ts = compiler();
 export type Options = {
   explore?: boolean;
   pageObject?: string;
+  editHelper?: string;
+  dependency?: { source: string; specifier: string };
   reader?: ReadHelper;
   editLine?: number;
   reopenHelper?: string;
@@ -199,14 +202,14 @@ function pair(
     return target && /^page\s*\./.test(target.getText()) ? target.getText() : '';
   }
 
-  function readEdit(call: TS.CallExpression): Edit {
+  function readEdit(call: TS.CallExpression, originalLine?: number): Edit {
     const base = (call.expression as TS.PropertyAccessExpression).expression;
     const direct = base.getText() === 'page';
     const field =
       direct && literal(call.arguments[0]) !== undefined
         ? 'page.locator(' + call.arguments[0]!.getText() + ')'
         : locator(base);
-    const line = file.getLineAndCharacterOfPosition(call.getStart()).line + 1;
+    const line = originalLine ?? file.getLineAndCharacterOfPosition(call.getStart()).line + 1;
     const toggle = method(call) !== 'fill';
     if (toggle && /(?:['"]radio['"]|type\s*=\s*radio\b)/i.test(field))
       throw new Error('Radio options are not independent checkboxes.');
@@ -286,6 +289,21 @@ function pair(
       const inner = pair(fn.body, options, locals, setupCalls);
       return { ...inner, prefix: setup(line.getStart()) + inner.prefix };
     }
+    if (options.explore && options.editHelper && call?.expression.getText() === options.editHelper) {
+      if (start >= 0 || captured) throw new Error('Select one edit helper before the save.');
+      start = i;
+      for (const input of splitInputs(ts, call, locals, sensitive, options.dependency)) {
+        const stmt = parse(input.text).statements[0]!;
+        if (!ts.isExpressionStatement(stmt) || !ts.isCallExpression(stmt.expression))
+          throw new Error('Invalid helper input.');
+        const edit = readEdit(stmt.expression, input.line);
+        if (edits.some(e => e.field === edit.field)) throw new Error('Repeated helper input.');
+        edits.push(edit);
+      }
+      continue;
+    }
+    if (options.editHelper && call && ['fill', 'check', 'uncheck'].includes(action ?? ''))
+      throw new Error('Choose a helper without other edits.');
     if (call && (action === 'fill' || action === 'check' || action === 'uncheck')) {
       if (start < 0) start = i;
       const edit = readEdit(call);
@@ -574,7 +592,19 @@ export function generate(
       for (const element of param.name.elements) fixtures.add(element.name.getText());
   }
   const setupCalls: EditorPlan = { count: 0, fixtures };
+  if (options.editHelper) {
+    if (fixtures.has(options.editHelper.split('.')[0]!)) throw new Error('Cannot split a fixture helper.');
+    let count = 0;
+    function visitCall(node: TS.Node) {
+      if (ts.isCallExpression(node) && node.expression.getText() === options.editHelper) count++;
+      ts.forEachChild(node, visitCall);
+    }
+    visitCall(fn.body);
+    if (count !== 1) throw new Error('Call the selected edit helper exactly once.');
+  }
   const plan = pair(fn.body, options, undefined, setupCalls);
+  if (options.editHelper)
+    warn?.('Field lines refer to the selected helper. Verify the inputs and save before running.');
   const extraImport = options.pageObject ? factoryImport(ts, fn, options.pageObject) : '';
   if (options.pageObject && !setupCalls.object)
     throw new Error('The selected fixture must supply a field or save action.');

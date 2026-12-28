@@ -10,6 +10,8 @@ const help = `Usage: stateprint generate <file.spec.ts> [options]
   --project <name>  Select one Playwright project for exploration
   --config <path>   Playwright configuration for exploration
   --edit-line <n>   Start at this input line and repeat earlier setup in each probe
+  --helper-file <path>    Read an explicitly imported helper from a sibling file
+  --edit-helper <name>   Split a local input helper into separate fields (explore only)
   --page-object <pair>    Bind a fixture using name=factory or name=new:Class (explore only)
   --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
   --infer-read            Use the suggested API read after review (explore only)
@@ -40,6 +42,8 @@ async function main() {
     allowPositionals: true,
     options: {
       'edit-line': { type: 'string' },
+      'helper-file': { type: 'string' },
+      'edit-helper': { type: 'string' },
       'page-object': { type: 'string' },
       'infer-read': { type: 'boolean' },
       'read-helper': { type: 'string' },
@@ -82,6 +86,12 @@ async function main() {
       throw new Error('Expected a positive line number for --edit-line.');
     const helper = values['reopen-helper'];
     if (helper && values.reopen) throw new Error('Choose --reopen or --reopen-helper.');
+    const editHelper = values['edit-helper'];
+    if (editHelper && (line || !/^(?:[a-zA-Z_$][\w$]*\.)?(?:fill|edit|enter|set)(?:[A-Z_]\w*)?$/.test(editHelper)))
+      throw new Error('Choose a fill, edit, enter or set helper without --edit-line.');
+    const helperFile = values['helper-file'];
+    if (helperFile && (!editHelper || !/^[\w-][\w.-]*\.[jt]s$/.test(helperFile)))
+      throw new Error('Use a sibling .ts or .js filename with --edit-helper.');
     const binding = values['page-object'];
     if (binding && !/^[a-zA-Z_$][\w$]*=(?:new:)?[a-zA-Z_$][\w$]*$/.test(binding))
       throw new Error('Use --page-object fixture=factory or fixture=new:Class.');
@@ -94,6 +104,8 @@ async function main() {
     if (reader && values['infer-read'])
       throw new Error('Choose --infer-read or explicit --read-* options.');
     return explore(input, {
+      ...(helperFile ? { helperFile } : {}),
+      ...(editHelper ? { editHelper } : {}),
       ...(binding ? { pageObject: binding } : {}),
       ...(values['infer-read'] ? { inferRead: true } : {}),
       ...(reader ? { reader } : {}),
@@ -109,6 +121,8 @@ async function main() {
     values.json ||
     values['edit-line'] ||
     values['reopen-helper'] ||
+    values['helper-file'] ||
+    values['edit-helper'] ||
     values['page-object'] ||
     values['infer-read'] ||
     values['read-helper'] ||

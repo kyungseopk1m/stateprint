@@ -8,6 +8,7 @@ import type { ReadHelper } from './read-helper.js';
 import { generate, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
+  helperFile?: string;
   inferRead?: boolean;
   project?: string;
   config?: string;
@@ -116,6 +117,13 @@ function runner(input: string, options: Flags, dir: string) {
 export async function explore(input: string, options: Flags) {
   options = { ...options, explore: true };
   const source = readFileSync(input, 'utf8');
+  if (options.helperFile) {
+    const name = './' + options.helperFile.replace(/\.[jt]s$/, '');
+    const path = join(dirname(input), options.helperFile);
+    if (existsSync(path.replace(/\.[jt]s$/, path.endsWith('.ts') ? '.js' : '.ts')))
+      throw new Error('Ambiguous helper module.');
+    options.dependency = { source: readFileSync(path, 'utf8'), specifier: name };
+  }
   const entries = titles(source).filter(
     (t) => options.title === undefined || t.title === options.title,
   );
@@ -137,7 +145,7 @@ export async function explore(input: string, options: Flags) {
     } catch (error) {
       candidate.reason = error instanceof Error ? error.message : 'Unsupported test.';
     }
-    if (candidate.reason && !options.editLine && hints.length === 1) {
+    if (candidate.reason && !options.editHelper && !options.editLine && hints.length === 1) {
       const { editLine, save, reopenHelper } = hints[0]!;
       if (!save || !options.save || save === options.save) {
         // Prefer an existing start-line hint over replaying another helper.

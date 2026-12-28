@@ -219,6 +219,40 @@ Use literal selectors and simple options. A custom fixture returning a
 locator, or a filter that captures another locator, can keep a reference to
 the original tab. Use `concurrentEdit` for those cases.
 
+## Split an input helper
+
+When one call fills several fields, select the helper in the original spec.
+
+```ts
+async function fillProfile(page: Page, name: string, city: string) {
+  await page.getByLabel('Name').fill(name);
+  await page.getByLabel('City').fill(city);
+}
+
+// Inside the existing edit test
+await fillProfile(page, 'Sam', 'Oslo');
+await page.getByText('Save').click();
+```
+
+```sh
+npx stateprint explore tests/profile.spec.ts --edit-helper fillProfile
+```
+
+Preview reports lines inside the helper. The original test calls it as
+usual. Each probe edits one field per tab and keeps the separate save.
+For a local class instance use `--edit-helper editor.fillProfile`.
+For a named import from `./fields`, add `--helper-file fields.ts` to
+read the sibling source without loading the module. Check that the runner
+resolves the same file. Use trusted sources and disposable data.
+
+Call the helper exactly once. Use public locators. TypeScript private and
+protected members may fail type checking outside the class.
+Choose a fill, edit, enter or set helper with two to four awaited fill,
+check or uncheck calls. Pass the page first to a standalone function.
+Fill values can come from positional arguments or simple properties of
+an inline object. Branches, loops, nested actions and saves inside the
+helper are unsupported. Use separate lines for the inputs.
+
 ## Reuse an editor across tabs
 
 `explore` can bind one page object per tab. Start with the original test.
