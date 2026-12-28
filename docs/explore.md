@@ -219,6 +219,39 @@ Use literal selectors and simple options. A custom fixture returning a
 locator, or a filter that captures another locator, can keep a reference to
 the original tab. Use `concurrentEdit` for those cases.
 
+## Match two changes to a save request
+
+If a test mixes text edits with other controls, try the opt-in DOM check.
+Use a disposable record and reset it **before every test**. This runs the original
+test, then submits again from a temporary sibling copy before the usual probes.
+The copy needs a locally installed version of Stateprint with the `stateprint/dom`
+export. Keep Playwright traces and other artifacts private.
+
+```sh
+npx stateprint explore profile.spec.ts --title "edit profile" --dom --run --runtime-pair 16,17 --json
+```
+
+`--dom` implies `--runtime`. Omit the line numbers for exactly two direct
+locator fills. Otherwise select two separate lines. Keep both awaited fills and
+one Save, Update, Apply or Submit click or `saveChanges(page)` call directly
+in the test body. A selected `fillSomething(locator, value)` can run in the
+observed copy, but probes use plain fills. Explicit selection can omit other
+text edits, Enter-confirmed chips and uploads. Review the generated test
+before keeping it. It covers only the selected pair.
+
+Both inputs must change and retain distinct nonempty values until submit.
+During that action and the next 250 ms, one same-origin main-frame POST, PUT or PATCH must contain
+both values exactly once as top-level JSON strings or URL-encoded fields and
+return 2xx. The report records the method. This is a correlation. A matching
+analytics request or a mocked response can mislead it. Check persistence
+separately with a read helper. Nested payloads, converted numbers, redirects
+and delayed autosaves may yield no match.
+
+If the original passes but the shape is unsupported, the copy fails or the
+request cannot be verified, `dom` reports `unsupported`, `inconclusive` or
+`unverified` respectively. No probes run in those cases. Use synthetic data
+only. Input and key filters cannot recognize every sensitive field.
+
 ## Observe one test at runtime
 
 Use this when preview cannot tell which inputs reached a save. Review the

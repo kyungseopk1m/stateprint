@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
        stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
+  --dom             Verify two changed inputs in a successful save request before replay
   --runtime         Observe one original test before deriving probes (requires --title and --run)
   --runtime-pair <a,b>    Select two observed input lines
   --run             Run a trusted test and edit disposable records (explore only)
@@ -53,6 +54,7 @@ async function main() {
       'read-args': { type: 'string' },
       'read-id': { type: 'string' },
       'reopen-helper': { type: 'string' },
+      dom: { type: 'boolean' },
       runtime: { type: 'boolean' },
       'runtime-pair': { type: 'string' },
       run: { type: 'boolean' },
@@ -116,6 +118,7 @@ async function main() {
     );
     if (reader && values['infer-read'])
       throw new Error('Choose --infer-read or explicit --read-* options.');
+    if (values.dom) values.runtime = true;
     const runtimePair = values['runtime-pair'];
     if (runtimePair && (!values.runtime || !/^[1-9]\d*,[1-9]\d*$/.test(runtimePair)))
       throw new Error('Use --runtime-pair with --runtime and two input lines.');
@@ -145,6 +148,7 @@ async function main() {
     });
   }
   if (
+    values.dom ||
     values.runtime ||
     values['runtime-pair'] ||
     values.run ||

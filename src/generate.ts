@@ -30,6 +30,7 @@ export function syntax(source: string) {
 export type Options = {
   explore?: boolean;
   runtime?: boolean;
+  dom?: boolean;
   runtimeTrimmed?: boolean;
   pageObject?: string;
   editHelper?: string;
@@ -559,6 +560,23 @@ export function generate(
       tests.some((other) => other !== target && other.pos < setup.pos && setup.end < other.end)
     )
       continue;
+    // A named module helper used only by discarded tests cannot configure this page.
+    if (options.dom) {
+      const owner = file.statements.find(
+        (s) => ts.isFunctionDeclaration(s) && s.pos < setup.pos && s.end > setup.end,
+      );
+      if (owner && ts.isFunctionDeclaration(owner) && owner.name) {
+        const key = owner.name.text;
+        function referenced(n: TS.Node): boolean {
+          if (n === owner || tests.some((t) => t !== target && t === n)) return false;
+          return (
+            (ts.isIdentifier(n) && n.text === key) ||
+            !!ts.forEachChild(n, (c) => referenced(c) || undefined)
+          );
+        }
+        if (!referenced(file)) continue;
+      }
+    }
     throw new Error('New tabs cannot inherit page-specific setup.');
   }
   const title = literal(target.arguments[0]);

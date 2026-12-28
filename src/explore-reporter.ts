@@ -17,6 +17,7 @@ class ExploreReporter {
   private passed = false;
   private observation = '';
   private trace?: import('./runtime.js').Trace;
+  private dom = '';
   private outcome = '';
   private error = false;
   private reason = 'RUNNER_FAILED';
@@ -67,6 +68,9 @@ class ExploreReporter {
             : result.status === 'skipped'
               ? 'SKIPPED'
               : 'TEST_FAILED');
+    const links = result.annotations.filter((a) => a.type === 'stateprint-dom');
+    if (links.length === 1 && ['PATCH', 'POST', 'PUT'].includes(links[0]?.description ?? ''))
+      this.dom = links[0]!.description!;
     const evidence = result.annotations.filter((a) => a.type === 'stateprint');
     if (evidence.length === 1) {
       const value = evidence[0]?.description;
@@ -86,6 +90,7 @@ class ExploreReporter {
         valid: !this.error && result.status === 'passed',
         observation: this.observation,
         trace: this.trace,
+        dom: this.dom,
         outcome: this.outcome,
         reason: this.reason,
       }),

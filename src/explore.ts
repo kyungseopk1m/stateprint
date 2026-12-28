@@ -1,3 +1,4 @@
+import { domPlan } from './dom-plan.js';
 import { runtimePlan, type Trace } from './runtime.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import type { ReadHelper } from './read-helper.js';
 import { generate, syntax, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
+  dom?: boolean;
   runtime?: boolean;
   runtimePair?: string;
   helperFile?: string;
@@ -75,9 +77,12 @@ function runner(input: string, options: Flags, dir: string) {
   const local = createRequire(resolve(input));
   try {
     local.resolve('stateprint');
+    if (options.dom) local.resolve('stateprint/dom');
   } catch {
     throw new Error(
-      'Install a build of stateprint with concurrentEdit in the test project before running.',
+      options.dom
+        ? 'Install a build with stateprint/dom in the test project before running.'
+        : 'Install a build of stateprint with concurrentEdit in the test project before running.',
     );
   }
   let cli;
@@ -114,6 +119,7 @@ function runner(input: string, options: Flags, dir: string) {
     if (success && data.valid && (list || (data.completed === 1 && data.passed)))
       return {
         ok: true,
+        dom: data.dom as string,
         trace: data.trace as Trace | undefined,
         observation: data.observation as string,
         outcome: data.outcome as string,
@@ -140,9 +146,11 @@ export async function explore(input: string, options: Flags) {
   const output = (i: number, j: number) => sibling('.' + (i + 1) + '-' + (j + 1) + '.stateprint');
   let interrupted = false;
   let baseline = 'not-run';
+  let dom: string | undefined;
   let observation = '';
   let trace: Trace | undefined;
   let blocked = '';
+  let requested = options.runtimePair;
   let runtimeFields: number[] | undefined;
   if (options.runtime) {
     if (entries.length !== 1) throw new Error('Select one literal test with --title.');
@@ -165,12 +173,55 @@ export async function explore(input: string, options: Flags) {
         baseline = run.ok ? 'passed' : 'inconclusive';
         observation = run.observation ?? '';
         trace = run.trace;
+        if (run.ok && options.dom) {
+          const { ts, file } = syntax(source);
+          const link = domPlan(ts, file, line, options.runtimePair);
+          dom = 'unsupported';
+          if (link) {
+            dom = 'inconclusive';
+            const spec = sibling('.' + tmp.slice(-6) + '.dom.stateprint');
+            writeFileSync(spec, link.observed, { flag: 'wx', mode: 0o600 });
+            try {
+              const list = await play(spec, line, true);
+              const check = list.ok ? await play(spec, line) : list;
+              dom = check.ok ? check.dom || 'unverified' : 'inconclusive';
+              if (!check.ok || !check.dom)
+                blocked = check.reason ?? 'No unique matching save request.';
+              else {
+                requested = link.trace.fields.join(',');
+                // Preserve earlier repeated fills when the original trace can
+                // isolate this pair. Otherwise use the checked, reduced form.
+                let isolated = false;
+                if (
+                  trace &&
+                  trace.external === link.trace.external &&
+                  (trace.external || trace.save === link.trace.save)
+                ) {
+                  try {
+                    runtimePlan(ts, file, line, trace, requested);
+                    isolated = true;
+                  } catch {
+                    // Uploads and chip controls may interrupt a valid pair.
+                  }
+                }
+                if (!isolated) {
+                  source = link.reduced;
+                  options.runtimeTrimmed = source !== file.text;
+                  trace = link.trace;
+                }
+              }
+            } finally {
+              rmSync(spec, { force: true });
+            }
+          } else blocked = 'Select two direct text inputs and a single save.';
+        }
         if (!run.ok) blocked = run.reason!;
+        else if (blocked) trace = undefined;
         else if (!trace) blocked = 'No single observed save with traceable input lines.';
         else {
           const { ts, file } = syntax(source);
           try {
-            const plan = runtimePlan(ts, file, line, trace, options.runtimePair);
+            const plan = runtimePlan(ts, file, line, trace, requested);
             if (options.editLine && options.editLine !== plan.fields[0])
               throw new Error('Start at the first selected field.');
             runtimeFields = plan.fields;
@@ -267,6 +318,7 @@ export async function explore(input: string, options: Flags) {
         JSON.stringify({
           status,
           trace,
+          dom,
           readSource,
           candidates,
           baseline,
@@ -277,6 +329,7 @@ export async function explore(input: string, options: Flags) {
       );
     else {
       console.log('Read source: ' + readSource);
+      if (dom) console.log('DOM request: ' + dom);
       if (trace) console.log('Observed input lines: ' + trace.fields.join(', '));
       for (const c of candidates)
         console.log(
