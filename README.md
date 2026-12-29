@@ -19,9 +19,6 @@ For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
 
 The recorder, reporter, `explore` and `concurrentEdit` require Stateprint 0.4.0 or later.
-If npm still lists 0.3.0, try these unreleased features by running
-`npm ci && npm pack` in a Stateprint checkout. In your Playwright project,
-run `npm install -D /path/to/stateprint-0.4.0.tgz` with the path to that archive.
 
 ## Record a local edit (experimental)
 
@@ -32,6 +29,13 @@ Use a [read-only API helper](https://github.com/kyungseopk1m/stateprint/blob/mai
 to check for stale browser data. Playwright's HTML report can show field
 values, so use the [replay summary](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#share-a-replay-result)
 to share results.
+
+With Playwright and Chromium installed, use your local editor URL and test directory.
+Change two populated text fields, save once and follow the terminal prompts.
+
+```sh
+npx stateprint record http://localhost:3000/profiles/42 --run --write tests/lost.spec.ts
+```
 
 ## Generate a two-tab check (experimental)
 

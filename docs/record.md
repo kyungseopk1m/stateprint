@@ -6,11 +6,17 @@ webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
 [Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
-Keep your existing Playwright version. For a new project, run
-`npm install -D playwright` and `npx playwright install chromium`.
+Keep your existing Playwright version. The CLI loads `playwright` and the
+generated spec imports `playwright/test`. If your package manager only exposes
+`@playwright/test`, add `playwright` at the same version as your runner.
+For a new project, run `npm install -D playwright` and `npx playwright install chromium`.
+
+Use an existing directory under Playwright's `testDir` and a filename that
+matches `testMatch`. The examples assume `testDir: './tests'` and a Chromium
+project named `chromium`. Adjust the path and project name for your setup.
 
 ```sh
-npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.ts
+npx stateprint record http://localhost:3000/profiles/42 --run --write tests/lost.spec.ts
 ```
 
 1. Wait for the terminal prompt. In Chromium, change two populated text
@@ -18,11 +24,12 @@ npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.
 2. Click Save once, wait for the app to finish and press Enter in the terminal.
 3. A new editor must show both changes. The terminal then lists the two
    fields with their old and new values, the button and the write URL.
-   Type `y` to continue. Any other answer, Ctrl+C or Ctrl+D on an empty
-   line stops without another save. The URL is shown in full, including any query.
+   Type `y` or `yes` to continue. Press Enter without an answer to stop
+   before replay. The URL is shown in full, including any query.
 4. Leave the browser alone while Stateprint tries both save orders. This
    saves the record up to 12 more times. A generated regression for both
-   directions saves it up to 6 times per run.
+   directions saves it up to 6 times in **one project with no retries or repeats**.
+   Each additional attempt can write again, even with a single worker.
 
 Use a direct loopback URL without credentials, query or fragment. For login
 pass a private Playwright `--storage-state local.json`. Use
@@ -44,7 +51,7 @@ export async function edit(page) {
 ```
 
 ```sh
-npx stateprint record http://localhost:3000/profiles/42 --driver edit.mjs --run --write lost.spec.ts --json
+npx stateprint record http://localhost:3000/profiles/42 --driver edit.mjs --run --write tests/lost.spec.ts --json
 ```
 
 A trusted driver runs headlessly and **skips the confirmation**. Its
@@ -125,8 +132,8 @@ invalidate the comparison.
 
 - Exit 0 means both orders preserved both edits.
 - Exit 3 means a stale save reverted the first change after its control
-  passed. Whenever a change appears to be missing, the recorder waits
-  250 ms and reopens the editor to confirm the loss. If both edits appear
+  passed. If the final values after the second save differ from the expected
+  pair, the recorder waits 250 ms and reopens the editor to confirm the mismatch. If both edits appear
   to survive at first and one disappears on the next check, this takes
   a third read. A change during loss confirmation makes the result
   inconclusive. Only confirmed directions go into the optional regression.
@@ -139,7 +146,8 @@ invalidate the comparison.
   edits survived. Other incomplete runs return `inconclusive` or `cancelled`.
   None generates a regression.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
-- Exit 1 indicates a CLI error.
+- Exit 1 indicates a CLI error. If writing the spec fails after a confirmed
+  overwrite, JSON can still report `possible-overwrite` with `written: false`.
 
 Some editors handle a conflict by retrying the change themselves. Stateprint
 never sends a retry. With a [read helper](#cross-check-a-saved-record), it
@@ -152,7 +160,13 @@ followed by both changes in the reopened editor and the independent read
 counts as preserved. The scenario in `results` then includes `retriedAfter`
 with the original status code. An unverified extra write stops the run.
 
-Review a generated file and run it with `npx playwright test lost.spec.ts --workers=1`.
+Review the generated file before running it. Select one project and disable
+retries and repeats. Omit `--project` if your config has no named projects.
+
+```sh
+npx playwright test tests/lost.spec.ts --project=chromium --workers=1 --retries=0 --repeat-each=1
+```
+
 Use the same disposable record and provide authentication and certificate
 settings separately through Playwright. A reproduced overwrite fails with
 `OVERWRITTEN`. If the app fixes the loss by rejecting stale writes with
@@ -162,10 +176,10 @@ test to assert the expected rejection and the retained data. No existing file is
 ## Share a replay result
 
 Playwright's HTML report can include field values in Fill steps. To share a
-summary of a generated test, run it with just the Stateprint summary reporter.
+summary, use this command in place of the run above.
 
 ```sh
-npx playwright test lost.spec.ts --workers=1 --reporter=stateprint/summary
+npx playwright test tests/lost.spec.ts --project=chromium --workers=1 --retries=0 --repeat-each=1 --reporter=stateprint/summary
 ```
 
 Share only the resulting `stateprint-report.html` in the working directory.

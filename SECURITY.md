@@ -21,3 +21,8 @@ supply and cannot undo it. A failed assertion can leave a change in place.
 Treat test reports as potentially sensitive. Labels, field names and record
 IDs can appear in errors. Exceptions from callbacks pass through unchanged
 and can contain values from your server. Review logs before sharing them.
+
+Use synthetic values with `record` and `explore`. A generated test can contain
+the editor URL, original inputs and replacement values. Keep browser storage
+state, traces and unreviewed specs private. See the [replay summary](docs/record.md#share-a-replay-result)
+for a report that omits field values.

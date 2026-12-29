@@ -59,7 +59,7 @@ npx playwright test profile.stateprint.spec.ts --workers=1
 
 ## What's supported
 
-- A .spec.ts, .test.ts, .spec.js or .test.js file with a literal
+- A `.spec`, `.test` or `.e2e` file ending in `.ts` or `.js` with a literal
   `test('title', async ({ page }) => { ... })` and Playwright's `expect`.
   Use `--title` to pick a unique title in files with multiple tests.
 - A stable URL for an existing record. All tabs must share authentication.

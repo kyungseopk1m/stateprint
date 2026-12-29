@@ -260,7 +260,7 @@ can still print those arrays. Prefer `error.code` over matching message text.
 
 In TypeScript, check `error instanceof StateprintError` first. Then use
 `'changed' in error.report` for an update, `'created' in error.report` for
-an import or `'remaining' in error.report` for a deletion. In 0.3.0,
+an import or `'remaining' in error.report` for a deletion. Since 0.3.0,
 `'unexpectedlyAdded' in error.report` identifies a [membership check](#protect-a-tag-list).
 
 | Code | What happened |
@@ -491,9 +491,17 @@ A matching first read ends the check even with `timeoutMs`. Use
 [`confirmAfterMs`](#timing-and-failures) for one more read. Changes to the
 contents of a tag under the same ID are invisible to this check.
 
+### Upgrading from 0.3.0
+
+Existing `verify` calls need no changes. For two editors, use
+[`concurrentEdit`](concurrent-edit.md) with a fresh record per case.
+The [recorder](record.md) and [explorer](explore.md) are opt-in.
+Review any generated specs before running Playwright. Your normal test
+patterns can pick them up on the next run.
+
 ### Upgrading from 0.2.0
 
-In 0.3.0, `verify` checks the object's own string keys. An unknown option
+Since 0.3.0, `verify` checks the object's own string keys. An unknown option
 throws a `TypeError` before the first read or write. Version 0.2.0 silently
 ignores it. Check the spelling of `confirmAfterMs` and put `unchanged` or
 `retained` inside `expect`.
@@ -521,7 +529,7 @@ await stateprint.verify({
 ```
 
 Version 0.2.0 treats `unchanged: undefined` as if you omitted the option.
-In 0.3.0, this throws a `TypeError` before the first read, just like
+Since 0.3.0, this throws a `TypeError` before the first read, just like
 `retained: undefined`. If your field list comes from a fixture, check that
 it loaded. To check only the saved fields, omit `unchanged` or pass `[]`.
 
@@ -530,7 +538,7 @@ The new `MembershipReport` widens `StateprintError.report`. If a final
 Handle `COLLECTION_CHANGED` in exhaustive switches on `error.code`.
 
 Version 0.2.0 can shorten the last retry delay and start a read after the
-deadline. In 0.3.0, a retry needs time for the full delay before the
+deadline. Since 0.3.0, a retry needs time for the full delay before the
 [deadline](#timing-and-failures). If a check relied on that final read,
 increase `timeoutMs` or lower `intervalMs`.
 

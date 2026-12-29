@@ -45,7 +45,9 @@ Omit `--write` for a report without keeping a spec. Both modes perform the
 same edits. Use `--config <path>` for a nondefault configuration. If the file
 has multiple eligible tests, select one exact literal title. Playwright must
 list exactly one test in one project. The CLI checks discovery of a temporary
-sibling before running the original. A restrictive `testMatch` may exclude it. Project dependencies are
+sibling before running the original in the default mode. With `--runtime` or
+`--dom`, the original runs before Stateprint can build a probe.
+A restrictive `testMatch` may exclude the sibling. Project dependencies are
 skipped, so prepare any dependent setup first.
 
 1. Run the unchanged test once. A failure, skip or ambiguous selection stops
@@ -249,8 +251,8 @@ During that action and the next 250 ms, one same-origin main-frame POST, PUT or 
 both values exactly once as top-level JSON strings or URL-encoded fields and
 return 2xx. The report records the method. This is a correlation. A matching
 analytics request or a mocked response can mislead it. Check persistence
-separately with a read helper. Nested payloads, converted numbers, redirects
-and delayed autosaves may yield no match.
+in a separate check. Neither `--dom` nor `--runtime` accepts read overrides.
+Nested payloads, converted numbers, redirects and delayed autosaves may yield no match.
 
 If the original passes but the shape is unsupported, the copy fails or the
 request cannot be verified, `dom` reports `unsupported`, `inconclusive` or
