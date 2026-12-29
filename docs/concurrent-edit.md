@@ -41,6 +41,32 @@ The [runnable example](../examples/playwright/concurrent.spec.mjs) starts its
 own local server and demonstrates both a merge and a lost update. From the
 repository root run `npm run demo:playwright` with Chromium installed.
 
+## When a field saves on blur
+
+Keep the input and the event that saves it together. Start waiting for the
+response before changing the value. For example, if leaving a numeric field
+saves the settings, supply this helper as the first edit's `save` and omit
+`fill` for that edit.
+
+```ts
+import type { Page } from 'playwright';
+
+async function saveRetention(page: Page, days: number) {
+  const input = page.getByLabel('Backup retention');
+  const settingsUrl = new URL('/api/settings', page.url()).href;
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'POST' && r.url() === settingsUrl),
+    input.fill(String(days)).then(() => input.press('Tab')),
+  ]);
+  if (!response.ok()) throw new Error('Could not save backup retention');
+}
+```
+
+Use your application's exact settings URL and completion signal. If a blur
+can trigger multiple writes, wait for the whole operation. Check the persisted
+values with `read`. A combined helper cannot check for a refresh between
+typing and submission.
+
 ## When one button sends two requests
 
 The [two PATCH requests example](../examples/playwright/concurrent.spec.mjs)
