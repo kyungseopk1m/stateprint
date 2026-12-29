@@ -428,6 +428,56 @@ async function recordWith(t, mode, helpers, { plainJs = false, options = [] } = 
   };
 }
 
+for (const retryStatus of [200, 503]) {
+  test('reports a conflict retry with HTTP ' + retryStatus, async (t) => {
+    const driver =
+      read +
+      `
+let version = 0;
+export async function open(page) {
+  let loaded = version;
+  let retry = false;
+  await page.route('**/profile', async route => {
+    if (loaded !== version) {
+      loaded = version;
+      retry = true;
+      return route.fulfill({ status: 409, json: {} });
+    }
+    if (retry && ${retryStatus} !== 200) return route.fulfill({ status: ${retryStatus}, json: {} });
+    version++;
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await send(...args);
+      return response.status === 409 ? send(...args) : response;
+    };
+  });
+}`;
+    const { code, result, spec } = await recordWith(t, 'patch', driver);
+    assert.ok(!existsSync(spec));
+    if (retryStatus === 503) {
+      assert.equal(code, 2);
+      assert.equal(result.status, 'inconclusive');
+      assert.equal(result.reason, 'Unexpected write observed.');
+      assert.equal(result.stage, 'stale:first');
+    } else {
+      assert.equal(code, 0, JSON.stringify(result));
+      assert.equal(result.status, 'preserved');
+      assert.deepEqual(
+        result.results.map((r) => [r.scenario, r.retriedAfter]),
+        [
+          ['serial:first', undefined],
+          ['stale:first', 409],
+          ['serial:second', undefined],
+          ['stale:second', 409],
+        ],
+      );
+    }
+  });
+}
+
 for (const mode of ['other tab', 'confirmation', 'conflict', 'stale retry']) {
   test('rejects a second write during replay: ' + mode, async (t) => {
     const driver = `
@@ -437,9 +487,9 @@ let saves = 0;
 let first;
 let late;
 let reads = 0;
-const retry = page => page.evaluate(() => fetch('/profile', {
-  method: 'PATCH', headers: {'content-type': 'application/json'}, body: '{"name":"Lee"}'
-}).then(response => response.ok));
+const retry = page => page.evaluate(mode => fetch('/profile', {
+  method: 'PATCH', headers: {'content-type': 'application/json'}, body: mode === 'stale retry' ? '{"city":"London"}' : '{"name":"Lee"}'
+}).then(response => response.ok), mode);
 export async function open(page) {
   if (late && ++reads === 2) {
     const previous = late;
@@ -463,7 +513,11 @@ export async function open(page) {
     await route.continue();
   });
 }`;
-    const { code, result, server, spec } = await recordWith(t, 'patch', driver);
+    const { code, result, server, spec } = await recordWith(
+      t,
+      'patch',
+      mode === 'stale retry' ? driver + read : driver,
+    );
     assert.equal(result.status, 'inconclusive', JSON.stringify(result));
     assert.equal(result.reason, 'Unexpected write observed.');
     assert.equal(code, 2);

@@ -135,6 +135,17 @@ invalidate the comparison.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error.
 
+Some editors handle a conflict by retrying the change themselves. Stateprint
+never sends a retry. With a [read helper](#cross-check-a-saved-record), it
+can confirm that both edits survived one retry after a 409 or 412 on the
+second stale save. The same frame must repeat the PUT or PATCH after the
+conflict response, within the 350 ms observation window. The full URL,
+content type and single-field JSON body must match exactly. The body must
+use the compact format produced by `JSON.stringify`. Only a 2xx response
+followed by both changes in the reopened editor and the independent read
+counts as preserved. The scenario in `results` then includes `retriedAfter`
+with the original status code. An unverified extra write stops the run.
+
 Review a generated file and run it with `npx playwright test lost.spec.ts --workers=1`.
 Use the same disposable record and provide authentication and certificate
 settings separately through Playwright. A reproduced overwrite fails with
@@ -189,7 +200,12 @@ app with service workers blocked.
 The recorder needs one button whose name starts with Save, Update, Apply
 or Submit. For each input or textarea it uses the first unique selector
 from `name`, `data-testid`, `placeholder`, `aria-label`, `id` and `data-name`.
-The selector must still identify the same control when the editor reopens.
+If an editor generates a new ID each time, a unique `data-name` on the same
+kind of control can replace the missing ID on the first reopen. When both
+are candidates, the recorder waits for the named control. If the name
+disappears, becomes ambiguous or points to a different control from the ID,
+recording stops. Only the selected locator is saved. It must keep identifying
+the same control throughout replay.
 Stateprint checks labels and attributes for signs of sensitive data before
 it picks a selector. It skips ambiguous markers such as a standalone
 `CC` even on an email form. This check cannot identify every sensitive
@@ -201,8 +217,9 @@ multipart form without file uploads. For these forms, CRLF in submitted
 and stored values compares equal to LF in the editor. Stateprint accepts
 a successful response or a same-origin 302 or 303 followed by the
 fresh editor check. Nested data, transformed values, autosaves, additional
-controls and dynamic selectors can prevent a match. Additional same-origin
-writes observed on the demonstration tab or any replay tab stop the check.
+controls and dynamic selectors can prevent a match. Except for the verified
+conflict retry, additional same-origin writes on the demonstration tab or
+any replay tab stop the check.
 Monitoring starts after navigation and `open`. It cannot detect a write
 during setup or in the fresh tab used to verify the demonstration. Replay
 waits 350 ms after the response and watches open editors through the fresh

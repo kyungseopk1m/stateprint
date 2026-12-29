@@ -3,8 +3,9 @@ import { loadStoredRecord } from './stored.js';
 import { concurrentEdit, type EditCase } from './concurrent.js';
 
 type Field = { css: string; before: string; after: string };
-type Capture = { fields: Field[]; button: string };
-type Recording = Capture & {
+type Candidate = Field & { alternate?: { css: string; type: string } };
+type Capture<T extends Field = Candidate> = { fields: T[]; button: string };
+type Recording = Capture<Field> & {
   url: string;
   method: string;
   path: string;
@@ -47,7 +48,7 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
 // Install only after navigation and any setup or login steps.
 function listen() {
   const originals = new WeakMap<Element, string>();
-  const edits = new Map<Element, Field>();
+  const edits = new Map<Element, Candidate>();
   let blocked = false;
   function isSensitive(el: HTMLInputElement | HTMLTextAreaElement) {
     const labels = [
@@ -96,19 +97,30 @@ function listen() {
         blocked = true;
         return;
       }
-      const css = ['name', 'data-testid', 'placeholder', 'aria-label', 'id', 'data-name']
-        .flatMap((attr) => {
-          const v = el.getAttribute(attr);
-          return v ? [el.localName + '[' + attr + '="' + CSS.escape(v) + '"]'] : [];
-        })
-        .find((sel) => document.querySelectorAll(sel).length === 1);
+      const unique = (attr: string) => {
+        const value = el.getAttribute(attr);
+        if (!value) return;
+        const selector = el.localName + '[' + attr + '="' + CSS.escape(value) + '"]';
+        return document.querySelectorAll(selector).length === 1 ? selector : undefined;
+      };
+      const primary =
+        unique('name') ?? unique('data-testid') ?? unique('placeholder') ?? unique('aria-label');
+      const id = primary ? undefined : unique('id');
+      const named = primary ? undefined : unique('data-name');
+      const css = primary ?? id ?? named;
       if (!css) {
         blocked = true;
         return;
       }
       const before = originals.get(el)!;
       if (el.value === before) edits.delete(el);
-      else edits.set(el, { css, before, after: el.value });
+      else
+        edits.set(el, {
+          css,
+          before,
+          after: el.value,
+          ...(id && named && { alternate: { css: named, type: el.type } }),
+        });
     },
     true,
   );
@@ -125,12 +137,18 @@ function listen() {
       )
         .trim()
         .replace(/\s+/g, ' ');
+      const identifies = (selector: string, element: Element) => {
+        const matches = document.querySelectorAll(selector);
+        return matches.length === 1 && matches[0] === element;
+      };
       const valid =
         !blocked &&
         edits.size === 2 &&
         Array.from(edits).every(
           ([el, f]) =>
-            document.querySelector(f.css) === el && (el as HTMLInputElement).value === f.after,
+            identifies(f.css, el) &&
+            (!f.alternate || identifies(f.alternate.css, el)) &&
+            (el as HTMLInputElement).value === f.after,
         );
       const send = (window as unknown as { spRecord: (capture: Capture) => void }).spRecord;
       send({ button, fields: valid ? [...edits.values()] : [] });
@@ -241,6 +259,34 @@ function isWrite(request: Request, origin: string) {
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) &&
     new URL(request.url()).origin === origin
   );
+}
+
+async function resolveSelector(page: Page, { css, alternate }: Candidate) {
+  if (!alternate) return css;
+  const named = page.locator(alternate.css);
+  try {
+    await named.first().waitFor({ state: 'attached' });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new RecordingError('Missing data-name field after reopening the editor.');
+    throw error;
+  }
+  const chosen = await named.or(page.locator(css)).evaluateAll(
+    (elements, { css, alternate }) => {
+      const [el] = elements;
+      if (
+        elements.length !== 1 ||
+        !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+        el.type !== alternate.type ||
+        !el.matches(alternate.css)
+      )
+        return;
+      return el.matches(css) ? css : alternate.css;
+    },
+    { css, alternate },
+  );
+  if (!chosen) throw new RecordingError('Ambiguous field selector after reopening the editor.');
+  return chosen;
 }
 
 async function input(page: Page, field: Field) {
@@ -385,9 +431,11 @@ export async function capture(
       );
     const fresh = await visit(context, url, open);
     try {
-      for (const f of click.fields)
+      for (const f of click.fields) {
+        f.css = await resolveSelector(fresh, f);
         if ((await input(fresh, f)) !== f.after)
           throw new RecordingError('Recorded changes did not persist.');
+      }
     } finally {
       await fresh.close();
     }
@@ -441,6 +489,26 @@ export async function leftover(
   );
 }
 
+async function sameEditRetry(write: Request, retry: Request, key: string, value: string) {
+  const body = write.postDataBuffer();
+  const repeated = retry.postDataBuffer();
+  if (
+    !['PUT', 'PATCH'].includes(write.method()) ||
+    retry.method() !== write.method() ||
+    retry.url() !== write.url() ||
+    retry.frame() !== write.frame() ||
+    retry.redirectedFrom() ||
+    !/^application\/json(?:;|$)/i.test(write.headers()['content-type'] ?? '') ||
+    retry.headers()['content-type'] !== write.headers()['content-type'] ||
+    !body ||
+    !repeated ||
+    !body.equals(repeated) ||
+    body.toString() !== JSON.stringify({ [key]: value })
+  )
+    return false;
+  return (await responseFor(retry))?.ok() === true;
+}
+
 export async function replay(
   context: BrowserContext,
   r: Recording,
@@ -454,13 +522,21 @@ export async function replay(
   const [a, b] = r.fields;
   if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
   const pending = new Set<Request>();
+  const precededBy = new WeakMap<Request, Request>();
+  let retriedAfter: 409 | 412 | undefined;
   function checkWrites() {
     if (pending.size) throw new RecordingError('Unexpected write observed.');
   }
   const load = async () => {
     const page = await visit(context, r.url, open);
+    let conflict: Request | undefined;
+    page.on('response', (response) => {
+      if ([409, 412].includes(response.status())) conflict = response.request();
+    });
     page.on('request', (request) => {
-      if (isWrite(request, origin)) pending.add(request);
+      if (!isWrite(request, origin)) return;
+      if (conflict) precededBy.set(request, conflict);
+      pending.add(request);
     });
     return page;
   };
@@ -476,16 +552,19 @@ export async function replay(
     }
     return state;
   }
-  async function read() {
+  const read = async () => {
     checkWrites();
     const p = await load();
     try {
-      return await checked(p);
+      const state = await checked(p);
+      if (retriedAfter && (state.a !== a.before || state.b !== b.before))
+        throw new RecordingError('Could not confirm both changes after a conflict retry.');
+      return state;
     } finally {
       await p.close();
       checkWrites();
     }
-  }
+  };
   async function save(
     p: Page,
     changes: [Field, string][],
@@ -508,6 +587,23 @@ export async function replay(
       throw new RecordingError('Write failed.');
     const result = await accepted(write);
     await new Promise((resolve) => setTimeout(resolve, 350));
+    const [retry] = pending;
+    if (
+      typeof result === 'number' &&
+      reader &&
+      phase === 'second-save' &&
+      scenario.startsWith('stale:') &&
+      pending.size === 1 &&
+      retry &&
+      precededBy.get(retry) === write &&
+      (await sameEditRetry(write, retry, keys[0]!, values[0]!))
+    ) {
+      pending.delete(retry);
+      retriedAfter = result;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      checkWrites();
+      return;
+    }
     checkWrites();
     if (typeof result === 'number') throw new WriteConflict(result, phase);
     if (!result) throw new RecordingError('Write failed.');
@@ -543,7 +639,7 @@ export async function replay(
       return save(page, [[f, f.before]], f === first ? 'first-save' : 'second-save');
     },
   });
-  return concurrentEdit({
+  const result = await concurrentEdit({
     scenario,
     confirmAfterMs: 250,
     open: load,
@@ -553,4 +649,5 @@ export async function replay(
     second: change('b', b),
     close: (page) => page.close(),
   }).finally(checkWrites);
+  return { ...result, ...(retriedAfter && { retriedAfter }) };
 }

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { capture, replay } from '../../dist/record.js';
 
-async function editor(t, mode, { conflictAt, fixedResponse } = {}) {
+async function editor(t, mode, { conflictAt, fixedResponse, revertTitle } = {}) {
   let row = { title: 'Draft', notes: 'One\nTwo' };
   let writes = 0;
   const server = createServer(async (req, res) => {
@@ -16,13 +16,15 @@ async function editor(t, mode, { conflictAt, fixedResponse } = {}) {
         <textarea name="notes">${row.notes}</textarea>
         <button>Save</button></form>`);
     }
-    writes++;
+    const attempt = ++writes;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = new Response(Buffer.concat(chunks), { headers: req.headers });
     if (mode === 'json') {
-      if (writes === conflictAt) return res.writeHead(412).end();
-      row = fixedResponse ?? (await body.json());
+      if (attempt === conflictAt) return res.writeHead(412).end();
+      const changes = fixedResponse ?? (await body.json());
+      row = req.method === 'PATCH' ? { ...row, ...changes } : changes;
+      if (revertTitle && attempt === 4) row.title = 'Final';
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify(row));
     }
@@ -154,35 +156,155 @@ for (const body of [undefined, '{}']) {
   );
 }
 
-test('reuses unique data-name selectors when the editor has no native field names', async (t) => {
-  const { context, url, read } = await editor(t, 'json');
+function namedEditor(mode) {
+  let visits = 0;
   const open = (page) =>
-    page.locator('form').evaluate((form) => {
-      const fields = [...form.querySelectorAll('input,textarea')];
-      for (const field of fields) {
-        field.dataset.name = field.name;
-        field.removeAttribute('name');
-        field.removeAttribute('data-testid');
-      }
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        const row = Object.fromEntries(fields.map((f) => [f.dataset.name, f.value]));
-        fetch('/', {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(row),
-        });
-      };
-    });
+    page.locator('form').evaluate(
+      (form, { mode, visit }) => {
+        const fields = [...form.querySelectorAll('input,textarea')];
+        for (const field of fields) {
+          field.dataset.name = field.name;
+          if (mode !== 'absent') {
+            const stable = ['stable', 'duplicate', 'missing'].includes(mode);
+            field.id = (stable ? 'stable-' : 'visit-' + visit) + field.name;
+          }
+          field.removeAttribute('name');
+          field.removeAttribute('data-testid');
+        }
+        if (visit === 2) {
+          if (mode === 'duplicate')
+            form.insertAdjacentHTML('beforeend', '<input data-name="title">');
+          if (mode === 'changed type') fields[0].type = 'email';
+          if (mode === 'missing') delete fields[0].dataset.name;
+          if (mode === 'delayed' || mode === 'late') {
+            fields[0].remove();
+            setTimeout(() => form.prepend(fields[0]), 300);
+          }
+          if (mode === 'recycled' || mode === 'delayed')
+            form.insertAdjacentHTML('beforeend', '<input id="visit-1title" value="Final">');
+        }
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          const row = Object.fromEntries(fields.map((f) => [f.dataset.name, f.value]));
+          fetch('/', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(row),
+          });
+        };
+      },
+      { mode, visit: ++visits },
+    );
   const edit = async (page) => {
     await page.locator('input').fill('Final');
     await page.locator('textarea').fill('New notes');
     await page.getByRole('button').click();
   };
-  const { recording } = await capture(context, url, edit, open, read);
-  assert.deepEqual(
-    recording.fields.map((field) => field.css),
-    ['input[data-name="title"]', 'textarea[data-name="notes"]'],
-  );
-  await assert.rejects(replay(context, recording, 'stale:first', open, read), /OVERWRITTEN/);
+  return { open, edit };
+}
+
+for (const mode of ['absent', 'dynamic', 'stable', 'late']) {
+  test('records named fields when IDs are ' + mode, async (t) => {
+    const { context, url, read } = await editor(t, 'json');
+    const { open, edit } = namedEditor(mode);
+    const { recording } = await capture(context, url, edit, open, read);
+    assert.deepEqual(
+      recording.fields.map((field) => field.css),
+      mode === 'stable'
+        ? ['input[id="stable-title"]', 'textarea[id="stable-notes"]']
+        : ['input[data-name="title"]', 'textarea[data-name="notes"]'],
+    );
+    assert.doesNotMatch(JSON.stringify(recording), /visit-|alternate/);
+    await assert.rejects(replay(context, recording, 'stale:first', open, read), /OVERWRITTEN/);
+  });
+}
+
+for (const mode of ['recycled', 'delayed', 'duplicate', 'changed type']) {
+  test('rejects ambiguous named fields: ' + mode, async (t) => {
+    const { context, url, read, writes } = await editor(t, 'json');
+    const { open, edit } = namedEditor(mode);
+    await assert.rejects(capture(context, url, edit, open, read), /Ambiguous field/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('explains why a stable ID alone cannot confirm a missing data-name', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'json');
+  const { open, edit } = namedEditor('missing');
+  const setup = async (page) => {
+    await open(page);
+    page.setDefaultTimeout(1000);
+  };
+  await assert.rejects(capture(context, url, edit, setup, read), /Missing data-name field/);
+  assert.equal(writes(), 1);
 });
+
+for (const mode of [
+  'same edit',
+  'no reader',
+  'query',
+  'body',
+  'parallel',
+  'method',
+  'content type',
+  'serial',
+  'third',
+  'unconfirmed',
+  'reverted',
+]) {
+  test('checks the app retry after a conflict: ' + mode, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'json', {
+      conflictAt: 3,
+      revertTitle: mode === 'reverted',
+    });
+    const open = (page) =>
+      page.locator('form').evaluate((form, mode) => {
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          const changes = {};
+          for (const field of form.elements)
+            if (field.name && field.value !== field.defaultValue) changes[field.name] = field.value;
+          const save = (url = '/', data = changes, method = 'PATCH', type = 'application/json') =>
+            fetch(url, {
+              method,
+              headers: { 'content-type': type },
+              body: JSON.stringify(data),
+            });
+          const response = save();
+          if (mode === 'parallel' && changes.notes && !changes.title) return save();
+          if ((await response).status !== 412) return;
+          if (mode === 'method') return save('/', changes, 'PUT');
+          if (mode === 'content type')
+            return save('/', changes, 'PATCH', 'application/json; charset=utf-8');
+          if (mode === 'body') return save('/', { ...changes, extra: '1' });
+          await save(mode === 'query' ? '/?other' : '/');
+          if (mode === 'third') await save();
+        };
+      }, mode);
+    const reader =
+      mode === 'no reader'
+        ? undefined
+        : () => {
+            const row = read();
+            return mode === 'unconfirmed' && writes() === 4 ? { ...row, title: 'Final' } : row;
+          };
+    const { recording } = await capture(context, url, edit, open, reader);
+    const result = replay(
+      context,
+      recording,
+      mode === 'serial' ? 'serial:first' : 'stale:first',
+      open,
+      reader,
+    );
+    if (mode === 'same edit') {
+      assert.equal((await result).retriedAfter, 412);
+      assert.deepEqual(read(), { title: 'Draft', notes: 'One\nTwo' });
+    } else if (mode === 'reverted') {
+      await assert.rejects(result, /Could not confirm both changes/);
+      assert.deepEqual(read(), { title: 'Final', notes: 'One\nTwo' });
+    } else {
+      await assert.rejects(result, mode === 'unconfirmed' ? /disagree/ : /Unexpected write/);
+    }
+    assert.equal(writes(), mode === 'third' ? 5 : 4);
+  });
+}

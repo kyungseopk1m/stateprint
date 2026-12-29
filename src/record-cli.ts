@@ -195,8 +195,14 @@ export async function record(args: string[]) {
         const scenario = `${mode}:${side}` as const;
         stage = scenario;
         try {
-          await replay(context, recording, scenario, driver?.open, driver?.read);
-          results.push({ scenario, outcome: 'preserved' });
+          const { retriedAfter } = await replay(
+            context,
+            recording,
+            scenario,
+            driver?.open,
+            driver?.read,
+          );
+          results.push({ scenario, outcome: 'preserved', retriedAfter });
         } catch (e) {
           if (!(e instanceof ConcurrentEditError && e.code === 'OVERWRITTEN' && mode === 'stale'))
             throw e;
