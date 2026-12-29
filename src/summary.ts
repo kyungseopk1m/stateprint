@@ -76,6 +76,7 @@ ${this.globalError ? '<p>Playwright reported an error outside a test.</p>' : ''}
 </html>\n`;
     try {
       writeFileSync('stateprint-report.html', html, { flag: 'wx', mode: 0o600 });
+      console.error(`Stateprint replay ${status(result.status)} · stateprint-report.html`);
     } catch {
       console.error(
         'Could not create stateprint-report.html. Choose a writable directory with no existing report.',

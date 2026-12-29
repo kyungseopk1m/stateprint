@@ -76,6 +76,7 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
         '--reporter=json,' + resolve('dist/summary.js'),
       );
       assert.equal(replay.code, 1, replay.stderr);
+      assert.match(replay.stderr, /Stateprint replay failed · stateprint-report\.html/);
       assert.ok(existsSync(join(cwd, 'stateprint-report.html')), replay.stderr);
       const html = readFileSync(join(cwd, 'stateprint-report.html'), 'utf8');
       assert.doesNotMatch(html, /Ada|York|Lee|London|127\.0\.0\.1|lost\.spec|driver\.mjs/);
@@ -231,7 +232,7 @@ test('checks for additional writes during replay and waits for loaded controls',
     '--json',
   );
   assert.equal(r.code, 2, r.stderr + r.stdout);
-  assert.equal(JSON.parse(r.stdout).reason, 'Multiple writes observed.');
+  assert.equal(JSON.parse(r.stdout).reason, 'Unexpected write observed.');
   assert.equal(server.writes.length, 2);
   assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
 });
@@ -400,6 +401,51 @@ async function recordWith(t, mode, helpers) {
   };
 }
 
+for (const mode of ['other tab', 'confirmation', 'conflict', 'stale retry']) {
+  test('rejects a second write during replay: ' + mode, async (t) => {
+    const driver = `
+const mode = ${JSON.stringify(mode)};
+const secondSave = mode === 'stale retry' ? 6 : 3;
+let saves = 0;
+let first;
+let late;
+let reads = 0;
+const retry = page => page.evaluate(() => fetch('/profile', {
+  method: 'PATCH', headers: {'content-type': 'application/json'}, body: '{"name":"Lee"}'
+}).then(response => response.ok));
+export async function open(page) {
+  if (late && ++reads === 2) {
+    const previous = late;
+    late = null;
+    await retry(previous);
+  }
+  await page.route('**/profile', async route => {
+    saves++;
+    if (saves === secondSave - 1) first = page;
+    if (saves === secondSave) {
+      if (mode === 'stale retry') {
+        await route.fulfill({ status: 412, body: '{}' });
+        await new Promise(resolve => setTimeout(resolve, 70));
+        await retry(first);
+        return;
+      }
+      if (mode === 'confirmation') late = page;
+      else await retry(first);
+      if (mode === 'conflict') return route.fulfill({ status: 412, body: '{}' });
+    }
+    await route.continue();
+  });
+}`;
+    const { code, result, server, spec } = await recordWith(t, 'patch', driver);
+    assert.equal(result.status, 'inconclusive', JSON.stringify(result));
+    assert.equal(result.reason, 'Unexpected write observed.');
+    assert.equal(code, 2);
+    assert.equal(result.stage, mode === 'stale retry' ? 'stale:first' : 'serial:first');
+    assert.equal(server.writes.length, mode === 'stale retry' ? 6 : mode === 'conflict' ? 3 : 4);
+    assert.ok(!existsSync(spec));
+  });
+}
+
 test('checks the server before trusting an older cached editor', async (t) => {
   const before = await recordWith(t, 'patch', cached);
   assert.equal(before.code, 3);
@@ -538,26 +584,30 @@ test('reads the record again after a save gets no response', async (t) => {
   assert.doesNotMatch(r.stdout, /Ada|York|Lee|London/);
 });
 
-for (const withReader of [false, true])
+for (const source of ['editor', 'open', 'cookie'])
   test(
-    'reports what is left after an interrupt with ' + (withReader ? 'a helper' : 'a fresh editor'),
+    'reports what is left after an interrupt with ' + source,
     { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
     async (t) => {
-      const server = await startProfile('full');
+      const withReader = source !== 'editor';
+      const server = await startProfile(source === 'cookie' ? 'cookie' : 'full');
       const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
       t.after(() => {
         server.close();
         rmSync(cwd, { recursive: true, force: true });
       });
-      const auth = `export async function open(page) {
+      const open = `export async function open(page) {
       await page.context().addCookies([{ name: 'fixture', value: 'ready', url: page.url() }]);
-    }
-    export async function read(request, url) {
+    }`;
+      const auth = `export async function read(request, url) {
       const state = await request.storageState();
       if (!state.cookies.some(c => c.name === 'fixture')) throw new Error('No session.');
       return request.get(new URL('/profile', url).href);
     }`;
-      writeFileSync(join(cwd, 'driver.mjs'), withReader ? auth + edit : edit);
+      writeFileSync(
+        join(cwd, 'driver.mjs'),
+        (source === 'open' ? open : '') + (withReader ? auth : '') + edit,
+      );
       const child = fork(
         resolve('dist/cli.js'),
         ['record', server.baseURL, '--driver', 'driver.mjs', '--run', '--json'],
@@ -611,3 +661,22 @@ export async function open(page) {
     assert.equal(report.left, null);
   },
 );
+
+test('keeps an interrupt while closing the last writer', async (t) => {
+  const { code, result, server, spec } = await recordWith(
+    t,
+    'full',
+    `
+let saves = 0;
+export async function open(page) {
+  page.on('request', request => {
+    if (request.method() === 'PUT' && ++saves === 12)
+      page.once('close', () => process.emit('SIGINT'));
+  });
+}`,
+  );
+  assert.equal(server.writes.length, 12);
+  assert.equal(code, 130);
+  assert.equal(result.status, 'interrupted');
+  assert.ok(!existsSync(spec));
+});

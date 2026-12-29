@@ -36,6 +36,7 @@ export async function startProfile(outcome = 'save') {
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/' || req.url === '/?full') {
+      if (outcome === 'cookie') res.setHeader('Set-Cookie', 'fixture=ready; Path=/');
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end(
         editor(profile, outcome === 'full', outcome === 'conflict' ? version : undefined),

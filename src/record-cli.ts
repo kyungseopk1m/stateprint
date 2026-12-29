@@ -191,6 +191,7 @@ export async function record(args: string[]) {
           results.push({ scenario, outcome: 'overwritten' });
           lost.push(scenario);
         }
+        if (signal.aborted) throw cancelled;
       }
     }
     stage = 'write';

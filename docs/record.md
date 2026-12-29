@@ -86,8 +86,9 @@ Generated tests import the same helper. Keep the driver with the test.
 ## Check what is left
 
 Stateprint **does not restore the record**, because a restoring save could
-overwrite a change made by someone else. It reads once more using the helper if supplied,
-or a fresh editor otherwise, and lists each field as
+overwrite a change made by someone else. It reopens the editor so the app can
+initialize the session, then reads from the helper if supplied or from the
+editor otherwise. It lists each field as
 
 - `original`, the value before your demonstration
 - `demonstrated`, the value you saved
@@ -154,6 +155,8 @@ Other test names appear as “Other test”.
 
 This reporter omits input values, paths, steps, attachments and logs. It
 does not scrub the spec, terminal, traces or files from other reporters.
+For local diagnostics, use `--reporter=list,stateprint/summary` on the
+initial run. Rerunning the test repeats real saves.
 
 ## Supported editors
 
@@ -163,6 +166,9 @@ POST, PUT or PATCH with top-level JSON strings or URL-encoded fields. It
 accepts a successful response or a same-origin 302 or 303 followed by the
 fresh editor check. Nested data, transformed values, autosaves, additional
 controls and dynamic selectors can prevent a match. Additional same-origin
-writes during capture or the replay save window stop the check. Replay
-waits 350 ms after the response and reads again after a successful check.
-Writes delayed beyond observation can still escape detection.
+writes observed on the demonstration tab or any replay tab stop the check.
+Monitoring starts after navigation and `open`. It cannot detect a write
+during setup or in the fresh tab used to verify the demonstration. Replay
+waits 350 ms after the response and watches open editors through the fresh
+read. If that read matches, it checks again after 250 ms. Writes delayed
+beyond observation can still escape detection.

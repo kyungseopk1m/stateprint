@@ -337,17 +337,17 @@ export async function leftover(
   reader?: Reader,
 ) {
   if (r.requiresReader && !reader) throw new RecordingError('A read helper is required.');
-  const page = !reader || open ? await visit(context, r.url, open) : undefined;
+  const page = await visit(context, r.url, open);
   const values: string[] = [];
   try {
     if (reader) {
       const pick = await snapshot(context, r.url, reader);
       values.push(...pick(r.keys));
-    } else if (page) {
+    } else {
       for (const f of r.fields) values.push(await input(page, f));
     }
   } finally {
-    await page?.close();
+    await page.close();
   }
   return r.fields.map((f, i) =>
     values[i] === f.before ? 'original' : values[i] === f.after ? 'demonstrated' : 'changed',
@@ -365,14 +365,15 @@ export async function replay(
   const origin = localUrl(r.url).origin;
   const [a, b] = r.fields;
   if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
-  const writes = new WeakMap<Page, Request[]>();
+  const pending = new Set<Request>();
+  function checkWrites() {
+    if (pending.size) throw new RecordingError('Unexpected write observed.');
+  }
   const load = async () => {
     const page = await visit(context, r.url, open);
-    const seen: Request[] = [];
     page.on('request', (request) => {
-      if (isWrite(request, origin)) seen.push(request);
+      if (isWrite(request, origin)) pending.add(request);
     });
-    writes.set(page, seen);
     return page;
   };
   const inspect = async (p: Page) => ({
@@ -388,11 +389,13 @@ export async function replay(
     return state;
   }
   async function read() {
+    checkWrites();
     const p = await load();
     try {
       return await checked(p);
     } finally {
       await p.close();
+      checkWrites();
     }
   }
   async function save(
@@ -403,13 +406,13 @@ export async function replay(
     const values = changes.map(([, v]) => v);
     const keys = changes.map(([f]) => r.keys[r.fields.indexOf(f)]!);
     if (new URL(p.url()).origin !== origin) throw new RecordingError('Unexpected origin.');
-    const seen = writes.get(p)!;
-    if (seen.length) throw new RecordingError('Unexpected write before submission.');
+    checkWrites();
     const [write] = await Promise.all([
       p.waitForRequest((q) => isWrite(q, origin)),
       p.getByRole('button', { name: r.button, exact: true }).click(),
     ]);
     if (
+      !pending.delete(write) ||
       write.method() !== r.method ||
       new URL(write.url()).pathname !== r.path ||
       !matches(p, write, origin, values, keys)
@@ -417,7 +420,7 @@ export async function replay(
       throw new RecordingError('Write failed.');
     const result = await accepted(write);
     await new Promise((resolve) => setTimeout(resolve, 350));
-    if (seen.length !== 1) throw new RecordingError('Multiple writes observed.');
+    checkWrites();
     if (typeof result === 'number') throw new WriteConflict(result, phase);
     if (!result) throw new RecordingError('Write failed.');
   }
@@ -461,5 +464,5 @@ export async function replay(
     first: change('a', a),
     second: change('b', b),
     close: (page) => page.close(),
-  });
+  }).finally(checkWrites);
 }
