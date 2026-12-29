@@ -238,6 +238,8 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     assert.equal(result.phase, mode === 'conflict' ? 'demonstration' : undefined);
     assert.doesNotMatch(r.stdout, /Ada|York|private data/);
     assert.match(result.reason, reason);
+    if (mode === 'third')
+      assert.match(result.reason, /3 writes \(POST after click, PATCH after click, POST after click\)/);
     assert.doesNotMatch(r.stdout, /apiKey|password|private|127\.0\.0\.1/);
     assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
   }
@@ -711,20 +713,26 @@ for (const source of ['editor', 'open', 'cookie'])
   );
 
 describe('checks the final read before writing a regression', { concurrency: 2 }, () => {
-  for (const mode of ['patch', 'full', 'failed read', 'interrupt']) {
+  for (const mode of ['patch', 'full', 'failed read', 'interrupt', 'extra write']) {
     test(mode, async (t) => {
-      const reader = mode === 'patch' || mode === 'failed read'
+      const reader = ['patch', 'failed read', 'extra write'].includes(mode)
         ? `export async function read(request, url) {
   const profile = await (await request.get(new URL('/profile', url).href)).json();
   if (closed !== 2) return profile;
   if ('${mode}' === 'failed read') throw new Error('failed read');
+  if ('${mode}' === 'extra write') {
+    await last.evaluate(() => fetch('/private', { method: 'POST' }).then(r => r.status));
+    return profile;
+  }
   return { ...profile, city: 'York' };
 }`
         : '';
       const driver = `let writes = 0;
 let closed = 0;
+let last;
 export async function open(page) {
   page.on('request', r => { if (['PUT', 'PATCH'].includes(r.method())) writes++; });
+  last = page;
   if (writes !== 12 || page.context().pages().length !== 1 || ++closed !== 2) return;
   if ('${mode}' === 'interrupt') {
     const done = page.waitForEvent('close');
@@ -742,6 +750,8 @@ ${reader}`;
       assert.equal(result.stage, 'verify');
       if (reader) assert.equal(result.readSource, 'helper');
       if (mode === 'failed read') assert.equal(result.reason, 'Could not verify the final state.');
+      if (mode === 'extra write')
+        assert.equal(result.reason, 'Unexpected write from a verification tab.');
       if (mode !== 'interrupt') {
         assert.deepEqual(
           result.results.map((r) => r.scenario),

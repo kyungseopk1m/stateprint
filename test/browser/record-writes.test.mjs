@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { capture, replay } from '../../dist/record.js';
+import { capture, leftover, replay } from '../../dist/record.js';
 
 async function editor(
   t,
@@ -67,6 +67,93 @@ for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded'])
     assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
   });
 }
+
+function extraPost(page) {
+  return page.evaluate(() =>
+    fetch('/private?token=secret', {
+      method: 'POST',
+      body: new URLSearchParams({ title: 'Final', notes: 'Three\nFour' }),
+    }).then((response) => response.status),
+  );
+}
+
+for (const early of [false, true]) {
+  test('describes writes across a form navigation with early write ' + early, async (t) => {
+    const { context, url, edit, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const submit = async (page) => {
+      if (early) await extraPost(page);
+      await Promise.all([page.waitForEvent('framenavigated'), edit(page)]);
+      await extraPost(page);
+    };
+    await assert.rejects(capture(context, url, submit), (error) => {
+      assert.match(error.message, /POST after click, POST after navigation/);
+      if (early) assert.match(error.message, /3 writes .*POST before click/);
+      else assert.match(error.message, /2 writes .*POST after click/);
+      assert.doesNotMatch(error.message, /secret|private|Final|Three|127\.0\.0\.1/);
+      return true;
+    });
+    assert.equal(writes(), early ? 3 : 2);
+  });
+}
+
+test('limits the write summary and ignores subframe navigation', async (t) => {
+  const { context, url, edit, writes } = await editor(t, 'json');
+  const submit = async (page) => {
+    await streamed(page);
+    await edit(page);
+    await page.evaluate(async () => {
+      const frame = document.createElement('iframe');
+      const loaded = new Promise(resolve => { frame.onload = resolve; });
+      frame.srcdoc = 'test';
+      document.body.append(frame);
+      await loaded;
+      for (let i = 0; i < 4; i++) {
+        await fetch('/private', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+      }
+    });
+  };
+  await assert.rejects(capture(context, url, submit), (error) => {
+    assert.match(error.message, /5 writes \(PUT after click, (PATCH after click, ){3}…\)/);
+    assert.doesNotMatch(error.message, /private|Final|Three/);
+    return true;
+  });
+  assert.equal(writes(), 5);
+});
+
+test('stops on a write while verifying the demonstration in a fresh editor', async (t) => {
+  const { context, url, edit, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    if (writes() !== 1) return;
+    await page.getByTestId('heading').evaluate((input) => {
+      input.value = '';
+      setTimeout(async () => {
+        await fetch('/extra', {
+          method: 'POST',
+          body: new URLSearchParams({ title: 'Final', notes: 'Three\nFour' }),
+        });
+        input.value = input.defaultValue;
+      }, 100);
+    });
+  };
+  await assert.rejects(capture(context, url, edit, open), /Unexpected write/);
+  assert.equal(writes(), 2);
+});
+
+test('stops on a write from the last editor even when stored values match', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const reader = async () => {
+    await extraPost(context.pages()[0]);
+    return read();
+  };
+  await assert.rejects(leftover(context, recording, undefined, reader), /Unexpected write/);
+  assert.equal(writes(), 2);
+  assert.equal(context.pages().length, 0);
+});
 
 test('checks a same-origin permanent form redirect against independent storage', async (t) => {
   const { context, url, edit, read } = await editor(t, 'application/x-www-form-urlencoded', {

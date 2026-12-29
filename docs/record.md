@@ -321,9 +321,15 @@ that the values were saved. Nested data, transformed values, autosaves, addition
 controls and dynamic selectors can prevent a match. Except for the verified
 conflict retry, additional same-origin writes on the demonstration tab or
 any replay tab stop the check.
-Monitoring starts after navigation and `open`. It cannot detect a write
-during setup or in the fresh tab used to verify the demonstration. Replay
-waits 350 ms after the response and watches open editors through the fresh
+Monitoring starts after navigation and `open`. On `main` (unreleased) it
+also covers the fresh tabs that check the demonstration and the final
+state. These tabs close as soon as the read finishes, with no extra wait
+for delayed writes. A write observed in either tab stops the comparison.
+If the final read cannot be trusted, `left` is `null`. Calling `leftover`
+directly throws on an observed write. The check cannot prevent an outgoing
+request or see writes during setup or inside an API helper.
+
+Replay waits 350 ms after the response and watches open editors through the fresh
 read. If that read matches, it checks again after 250 ms. Writes delayed
 beyond observation can still escape detection.
 
@@ -337,6 +343,21 @@ message or saves after a delay.
 A button can save preferences first and profile details second. Even when
 only the second request includes both edited values, the first can overwrite
 a preference changed in another tab.
+
+On `main` (unreleased), the recorder reports the order of writes on the
+demonstration tab. For example, a form might submit once and the next
+page might send another request.
+
+```text
+Observed 2 writes (POST after click, POST after navigation).
+```
+
+The summary lists up to four methods. The timing is relative to the first
+recorded button click and the first main-frame navigation after it.
+Navigation includes URL changes within the same document. A request
+before the click can indicate autosave. A later request could come from
+the destination page. Check both in Playwright before deciding
+what the save should cover. Timing alone cannot establish the cause.
 
 When the recorder can compare two request bodies during the demonstration
 and only one matches both values, the error gives its position and method.

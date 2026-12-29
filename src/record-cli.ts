@@ -157,6 +157,7 @@ export async function record(args: string[]) {
     (context ?? browser).close().catch(() => {});
   });
   let left: Awaited<ReturnType<typeof leftover>> | null | undefined;
+  let readFailure = 'Could not verify the final state.';
   async function readLeft() {
     if (!captured || !context) return null;
     try {
@@ -166,7 +167,9 @@ export async function record(args: string[]) {
         driver?.open,
         driver?.read,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof RecordingError && error.message === 'Unexpected write from a verification tab.')
+        readFailure = error.message;
       return null;
     }
   }
@@ -255,9 +258,7 @@ export async function record(args: string[]) {
     signal.throwIfAborted();
     if (!left || left[0] !== expected[0] || left[1] !== expected[1]) {
       process.exitCode = 2;
-      const reason = left
-        ? 'The result changed on the final read.'
-        : 'Could not verify the final state.';
+      const reason = left ? 'The result changed on the final read.' : readFailure;
       return await finish(stage + ' ' + reason + slow, {
         status: 'inconclusive',
         stage,

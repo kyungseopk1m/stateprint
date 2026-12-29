@@ -384,6 +384,29 @@ async function accepted(request: Request, reader?: Reader): Promise<boolean | 40
     new URL(location, request.url()).origin === new URL(request.url()).origin
   );
 }
+
+async function readEditor<T>(
+  context: BrowserContext,
+  url: string,
+  open: Opener | undefined,
+  inspect: (page: Page) => Promise<T>,
+) {
+  const origin = localUrl(url).origin;
+  const page = await visit(context, url, open);
+  let wrote = false;
+  page.on('request', (request) => {
+    if (isWrite(request, origin)) wrote = true;
+  });
+  let result: T;
+  try {
+    result = await inspect(page);
+  } finally {
+    await page.close();
+  }
+  if (wrote) throw new RecordingError('Unexpected write from a verification tab.');
+  return result;
+}
+
 export async function capture(
   context: BrowserContext,
   url: string,
@@ -395,7 +418,19 @@ export async function capture(
   const origin = new URL(url).origin;
   const clicks: Capture[] = [];
   const writes: Request[] = [];
-  let wroteBeforeClick = false;
+  let beforeClick = 0;
+  let atNavigation: number | undefined;
+  function writeSummary() {
+    if (writes.length < 2) return '';
+    const events = writes.slice(0, 4).map((request, i) => {
+      if (i < beforeClick) return request.method() + ' before click';
+      if (atNavigation !== undefined && i >= atNavigation)
+        return request.method() + ' after navigation';
+      return request.method() + ' after click';
+    });
+    if (writes.length > events.length) events.push('…');
+    return ` Observed ${writes.length} writes (${events.join(', ')}).`;
+  }
   async function checkWrites(values: string[]) {
     if (writes.length < 2) return;
     let detail = '';
@@ -413,7 +448,8 @@ export async function capture(
     throw new RecordingError(
       'Multiple writes observed.' +
         detail +
-        ' Check each request before using concurrentEdit() to test the full save.',
+        ' Check each request before using concurrentEdit() to test the full save.' +
+        writeSummary(),
     );
   }
   try {
@@ -421,20 +457,24 @@ export async function capture(
       if (frame === page.mainFrame()) clicks.push(value);
     });
     await page.evaluate(listen);
+    page.on('framenavigated', (frame) => {
+      if (clicks.length && frame === page.mainFrame()) atNavigation ??= writes.length;
+    });
     page.on('request', (r) => {
       if (isWrite(r, origin)) {
-        if (!clicks.length) wroteBeforeClick = true;
+        if (!clicks.length) beforeClick++;
         writes.push(r);
       }
     });
     const before = reader && (await snapshot(context, url, reader));
     await edit(page);
     await wait(writeWindowMs);
-    if (wroteBeforeClick)
+    if (beforeClick)
       throw new RecordingError(
         clicks.length === 0
           ? 'A write was observed without a recognized button click. Use a Save button to record the edit.'
-          : 'A write started before a button click was recorded. Check for autosave or background requests.',
+          : 'A write started before a button click was recorded. Check for autosave or background requests.' +
+              writeSummary(),
       );
     const click = clicks[0];
     if (
@@ -467,16 +507,13 @@ export async function capture(
         before(keys, source === 'form'),
         click.fields.map((field) => field.before),
       );
-    const fresh = await visit(context, url, open);
-    try {
+    await readEditor(context, url, open, async (fresh) => {
       for (const f of click.fields) {
         f.css = await resolveSelector(fresh, f);
         if ((await input(fresh, f)) !== f.after)
           throw new RecordingError('Recorded changes did not persist.');
       }
-    } finally {
-      await fresh.close();
-    }
+    });
     if (reader) {
       const after = await snapshot(context, url, reader);
       verify(after(keys, source === 'form'), values);
@@ -514,18 +551,15 @@ export async function leftover(
 ) {
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
-  const page = await visit(context, r.url, open);
-  const values: string[] = [];
-  try {
+  const values = await readEditor(context, r.url, open, async (page) => {
     if (reader) {
       const pick = await snapshot(context, r.url, reader);
-      values.push(...pick(r.keys, r.matchedBy === 'form'));
-    } else {
-      for (const f of r.fields) values.push(await input(page, f));
+      return pick(r.keys, r.matchedBy === 'form');
     }
-  } finally {
-    await page.close();
-  }
+    const inputs: string[] = [];
+    for (const field of r.fields) inputs.push(await input(page, field));
+    return inputs;
+  });
   return r.fields.map((field, i) => recordedState(field, values[i]));
 }
 
