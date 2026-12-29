@@ -1,5 +1,6 @@
 import type { BrowserContext, Page, Request } from 'playwright';
 import { wait } from './check.js';
+import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
 import { concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 
@@ -284,7 +285,7 @@ async function writeFields(request: Request, allowResponse: boolean, replaying: 
           ? 'The recorded request body is no longer visible.'
           : 'JSON request body unavailable. Add a read helper if the save returns the edited fields.',
       );
-    if (replaying && [409, 412].includes(response.status())) return 'conflict';
+    if (replaying && isConflict(response.status())) return 'conflict';
     if (
       !response.ok() ||
       !/^application\/json(?:;|$)/i.test(response.headers()['content-type'] ?? '') ||
@@ -525,12 +526,15 @@ function verify(values: string[], visible: string[]) {
     throw new RecordingError('Editor and stored values disagree.');
 }
 
-async function accepted(request: Request, reader?: Reader): Promise<boolean | 409 | 412> {
+function isConflict(status: number | undefined): status is 409 | 412 {
+  return status === 409 || status === 412;
+}
+
+async function acceptedStatus(request: Request, reader?: Reader) {
   const response = await responseFor(request);
-  if (!response) return false;
+  if (!response) return;
   const status = response.status();
-  if (status === 409 || status === 412) return status;
-  if (response.ok()) return true;
+  if (response.ok() || isConflict(status)) return status;
   if (status === 301) {
     const next = request.redirectedTo();
     if (
@@ -540,17 +544,18 @@ async function accepted(request: Request, reader?: Reader): Promise<boolean | 40
       new URL(next.url()).origin !== new URL(request.url()).origin ||
       !(await responseFor(next))?.ok()
     )
-      return false;
+      return;
     if (!reader)
       throw new RecordingError('Use a read helper to verify a form saved with HTTP 301.');
-    return true;
+    return status;
   }
   const location = response.headers().location;
-  return (
-    [302, 303].includes(response.status()) &&
-    !!location &&
+  if (
+    (status === 302 || status === 303) &&
+    location &&
     new URL(location, request.url()).origin === new URL(request.url()).origin
-  );
+  )
+    return status;
 }
 
 async function readEditor<T>(
@@ -664,11 +669,11 @@ export async function capture(
     if (!req) throw new RecordingError('No same-origin HTTP write observed after the click.');
     await checkWrites(values);
     const match = await matchWrite(page, req, origin, values, !!reader);
-    const result = match && (await accepted(req, reader));
-    if (typeof result === 'number') await wait(writeWindowMs);
+    const status = match ? await acceptedStatus(req, reader) : undefined;
+    if (isConflict(status)) await wait(writeWindowMs);
     await checkWrites(values);
-    if (!match || !result) throw new RecordingError('No unique successful write for these fields.');
-    if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
+    if (!match || !status) throw new RecordingError('No unique successful write for these fields.');
+    if (isConflict(status)) throw new WriteConflict(status, 'demonstration');
     const { keys, source } = match;
     if (before)
       verify(
@@ -776,6 +781,8 @@ export async function replay(
   const pending = new Set<Request>();
   const precededBy = new WeakMap<Request, Request>();
   let retriedAfter: 409 | 412 | undefined;
+  let saveStatus: number | undefined;
+  let observed: ObservedPair | undefined;
   function checkWrites() {
     if (pending.size) throw new RecordingError('Unexpected write observed.');
   }
@@ -783,7 +790,7 @@ export async function replay(
     const page = await visit(context, r.url, open);
     let conflict: Request | undefined;
     page.on('response', (response) => {
-      if ([409, 412].includes(response.status())) conflict = response.request();
+      if (isConflict(response.status())) conflict = response.request();
     });
     page.on('request', (request) => {
       if (!isWrite(request, origin)) return;
@@ -811,6 +818,7 @@ export async function replay(
       const state = await checked(p);
       if (retriedAfter && (state.a !== a.before || state.b !== b.before))
         throw new RecordingError('Could not confirm both changes after a conflict retry.');
+      observed = [recordedState(a, state.a), recordedState(b, state.b)];
       return state;
     } finally {
       await p.close();
@@ -847,11 +855,11 @@ export async function replay(
       !(await matchWrite(p, write, origin, values, r.matchedBy === 'response', keys))
     )
       throw new RecordingError('Write failed.');
-    const result = await accepted(write, reader);
+    const status = await acceptedStatus(write, reader);
     await wait(writeWindowMs);
     const [retry] = pending;
     if (
-      typeof result === 'number' &&
+      isConflict(status) &&
       reader &&
       phase === 'second-save' &&
       scenario.startsWith('stale:') &&
@@ -861,14 +869,15 @@ export async function replay(
       (await sameEditRetry(write, retry, keys[0]!, values[0]!))
     ) {
       pending.delete(retry);
-      retriedAfter = result;
+      retriedAfter = status;
       await wait(writeWindowMs);
       checkWrites();
       return;
     }
     checkWrites();
-    if (typeof result === 'number') throw new WriteConflict(result, phase);
-    if (!result) throw new RecordingError('Write failed.');
+    if (isConflict(status)) throw new WriteConflict(status, phase);
+    if (!status) throw new RecordingError('Write failed.');
+    if (phase !== 'reset') saveStatus = status;
   }
   const p = await load();
   try {
@@ -934,6 +943,14 @@ export async function replay(
           : current.a === a.before && current.b === b.after;
         if (!overwritten) throw new RecordingError('The result changed after closing the editors.');
       }
+      const serialLoss =
+        error.code === 'OVERWRITTEN' && error.confirmed && scenario.startsWith('serial:');
+      if (
+        saveStatus !== undefined &&
+        observed &&
+        (error.code === 'FIRST_SAVE_MISMATCH' || error.code === 'SECOND_SAVE_MISMATCH' || serialLoss)
+      )
+        throw new SaveMismatch(error, saveStatus, observed);
       throw error;
     })
     .finally(checkWrites);

@@ -252,6 +252,43 @@ settings separately through Playwright. A reproduced overwrite fails with
 409 or 412, record reports a conflict and the test still fails. Adapt the
 test to assert the expected rejection and the retained data. No existing file is replaced.
 
+### When a save returns HTTP 200 but a field differs
+
+On `main` (unreleased), `FIRST_SAVE_MISMATCH` and `SECOND_SAVE_MISMATCH`
+include a comparison from the check that stopped the run. For example,
+a stale tab submits the second field and the app returns HTTP 200.
+The first field has the expected value, but the second still holds the
+value from the demonstration. Here is an excerpt from the JSON report.
+
+```json
+{
+  "status": "inconclusive",
+  "stage": "stale:first",
+  "reason": "SECOND_SAVE_MISMATCH",
+  "mismatch": {
+    "save": 2,
+    "httpStatus": 200,
+    "expected": ["original", "original"],
+    "observed": ["original", "demonstrated"]
+  }
+}
+```
+
+`save` counts the two saves within this scenario. It excludes the
+demonstration and any reset. Both arrays follow the order you edited the
+fields, even when Stateprint saves them in reverse order. The HTTP status
+belongs to the write, before any redirect. The separate `left` check runs
+later and may differ or be `null`.
+
+If the field saved first reverts even in the sequential control (`serial:*`),
+the reason is `OVERWRITTEN` with the same comparison. Check that saving
+one field leaves the other intact before testing two open tabs.
+
+Check the response for validation or conflict messages and verify the
+record in storage. A delayed save or a transformed value can also explain
+a mismatch. Stateprint exits with code 2 and `inconclusive`. It does not
+retry the save or generate a regression.
+
 ## Share a replay result
 
 Playwright's HTML report can include field values in Fill steps. To share a

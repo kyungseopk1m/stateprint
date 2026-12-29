@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { SaveMismatch } from './record-mismatch.js';
 import { writeSpec } from './spec-file.js';
 import {
   capture,
@@ -194,7 +195,12 @@ export async function record(args: string[]) {
     console.log(
       left
         ? 'Left in the record, not restored\n' +
-            left.map((state, i) => `  ${captured!.recording.keys[i]}  ${state}`).join('\n')
+            left
+              .map((state, i) => {
+                const label = 'mismatch' in report ? `Field ${i + 1}  ` : '';
+                return `  ${label}${captured!.recording.keys[i]}  ${state}`;
+              })
+              .join('\n')
         : 'Could not read what is left in the record. Check it before using it again.',
     );
   }
@@ -314,6 +320,27 @@ export async function record(args: string[]) {
         httpStatus: e.status,
         reason: e.message,
       });
+    if (e instanceof SaveMismatch) {
+      const { save, httpStatus, expected, observed } = e.mismatch;
+      const lines = [
+        stage + ' ' + e.code,
+        `Save ${save} returned HTTP ${httpStatus}.`,
+        'At the failed check, in demonstration order',
+        ...observed.map((value, i) => {
+          const comparison = value === expected[i] ? 'as expected' : 'expected ' + expected[i];
+          return `  Field ${i + 1}  ${value} (${comparison})`;
+        }),
+        e.code === 'OVERWRITTEN'
+          ? `Field ${e.scenario === 'serial:first' ? 1 : 2} reverted even though the second tab opened after the first save.`
+          : 'Check the save response and the stored record before running again.',
+      ];
+      return await finish(lines.join('\n') + slow, {
+        status: 'inconclusive',
+        stage,
+        reason: e.code,
+        mismatch: e.mismatch,
+      });
+    }
     const reason =
       e instanceof ConcurrentEditError
         ? e.code

@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
+import { ConcurrentEditError } from '../../dist/concurrent.js';
 import { capture, leftover, replay } from '../../dist/record.js';
 
 async function editor(
@@ -657,6 +658,27 @@ test('stops on a write from the last editor even when stored values match', asyn
   await assert.rejects(leftover(context, recording, undefined, reader), /Unexpected write/);
   assert.equal(writes(), 2);
   assert.equal(context.pages().length, 0);
+});
+
+test('reports the form POST status when the redirect leads to a different value', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded', {
+    afterSave: () => ({ title: 'Draft', notes: 'Three\nFour' }),
+  });
+  const { recording } = await capture(context, url, edit, undefined, read);
+  await assert.rejects(replay(context, recording, 'stale:first', undefined, read), (error) => {
+    assert.ok(error instanceof ConcurrentEditError);
+    assert.equal(error.code, 'SECOND_SAVE_MISMATCH');
+    assert.equal(error.confirmed, true);
+    assert.deepEqual(error.fields, ['b']);
+    assert.deepEqual(error.mismatch, {
+      save: 2,
+      httpStatus: 303,
+      expected: ['original', 'original'],
+      observed: ['original', 'demonstrated'],
+    });
+    return true;
+  });
+  assert.equal(writes(), 3);
 });
 
 test('checks a same-origin permanent form redirect against independent storage', async (t) => {

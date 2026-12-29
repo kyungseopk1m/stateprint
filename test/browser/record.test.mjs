@@ -53,6 +53,7 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
     if (mode === 'conflict') {
       assert.equal(report.status, 'conflict');
       assert.equal(report.httpStatus, 412);
+      assert.ok(!('mismatch' in report));
       assert.equal(report.phase, 'second-save');
       assert.equal(report.stage, 'stale:first');
       assert.deepEqual(report.left, ['original', 'demonstrated']);
@@ -312,7 +313,7 @@ const cached = `export async function open(page) {
   });
 }`;
 
-async function recordWith(t, mode, helpers, { plainJs = false, options = [] } = {}) {
+async function recordWith(t, mode, helpers, { plainJs = false, options = [], json = true } = {}) {
   const server = await startProfile(mode);
   const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
   t.after(() => {
@@ -325,17 +326,131 @@ async function recordWith(t, mode, helpers, { plainJs = false, options = [] } = 
     writeFileSync(join(cwd, 'helpers/package.json'), '{}');
   }
   writeFileSync(join(cwd, filename), [edit, helpers].join('\n'));
-  const args = ['--driver', filename, '--run', '--json', '--write', 'lost.spec.ts', ...options];
+  const args = ['--driver', filename, '--run', '--write', 'lost.spec.ts', ...options];
+  if (json) args.push('--json');
   const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
   assert.doesNotMatch(r.stdout + r.stderr, /Ada|York|Lee|London|private/);
   return {
     cwd,
     server,
     code: r.code,
-    result: JSON.parse(r.stdout),
+    result: json ? JSON.parse(r.stdout) : r.stdout,
     spec: join(cwd, 'lost.spec.ts'),
   };
 }
+
+for (const [at, stage, save, expected, observed] of [
+  [2, 'serial:first', 1, ['original', 'demonstrated'], ['demonstrated', 'demonstrated']],
+  [6, 'stale:first', 2, ['original', 'original'], ['original', 'demonstrated']],
+  [8, 'serial:second', 1, ['demonstrated', 'original'], ['demonstrated', 'demonstrated']],
+  [12, 'stale:second', 2, ['original', 'original'], ['demonstrated', 'original']],
+]) {
+  test('explains an unpersisted edit in demonstration order: ' + stage, async (t) => {
+    const httpStatus = 202;
+    const driver = `let writes = 0;
+export async function open(page) {
+  await page.route('**/profile', async route => {
+    if (++writes === ${at})
+      return route.fulfill({ status: ${httpStatus}, json: { error: 'private' } });
+    await route.continue();
+  });
+}`;
+    const { code, result, spec, server } = await recordWith(t, 'patch', driver + read);
+    assert.equal(code, 2);
+    assert.equal(result.stage, stage);
+    assert.equal(result.status, 'inconclusive');
+    assert.equal(result.reason, save === 1 ? 'FIRST_SAVE_MISMATCH' : 'SECOND_SAVE_MISMATCH');
+    assert.deepEqual(result.mismatch, { save, httpStatus, expected, observed });
+    assert.deepEqual(result.left, observed);
+    assert.equal(server.writes.length, at - 1);
+    assert.ok(!existsSync(spec));
+  });
+}
+
+test('explains a reverted field in the serial control without generating a regression', async (t) => {
+  const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes === 3) await page.getByLabel('Name').evaluate(input => { input.value = 'Ada'; });
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'patch', driver);
+  assert.equal(code, 2);
+  assert.equal(result.stage, 'serial:first');
+  assert.equal(result.status, 'inconclusive');
+  assert.equal(result.reason, 'OVERWRITTEN');
+  assert.deepEqual(result.mismatch, {
+    save: 2,
+    httpStatus: 200,
+    expected: ['original', 'original'],
+    observed: ['demonstrated', 'original'],
+  });
+  assert.equal(server.writes.length, 3);
+  assert.ok(!existsSync(spec));
+});
+
+test('names the field saved first when the serial control runs in reverse', async (t) => {
+  const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes === 9) await page.getByLabel('City').evaluate(input => { input.value = 'York'; });
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'patch', driver, { json: false });
+  assert.equal(code, 2);
+  assert.match(result, /serial:second OVERWRITTEN/);
+  assert.match(result, /Field 2  demonstrated \(expected original\)/);
+  assert.match(result, /Field 2 reverted/);
+  assert.equal(server.writes.length, 9);
+  assert.ok(!existsSync(spec));
+});
+
+test('explains a mismatch in the terminal even if the final read fails', async (t) => {
+  const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes !== 2) return;
+  if (page.context().pages().length === 1) throw new Error('private');
+  await page.getByLabel('Name').evaluate(input => { input.value = 'private'; });
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'patch', driver, { json: false });
+  assert.equal(code, 2);
+  assert.match(result, /serial:first FIRST_SAVE_MISMATCH/);
+  assert.match(result, /Save 1 returned HTTP 200/);
+  assert.match(result, /At the failed check, in demonstration order/);
+  assert.match(result, /Field 1  changed \(expected original\)/);
+  assert.match(result, /Field 2  demonstrated \(as expected\)/);
+  assert.match(result, /Could not read what is left/);
+  assert.equal(server.writes.length, 2);
+  assert.ok(!existsSync(spec));
+});
+
+test('keeps the mismatch separate from a later read after both editors close', async (t) => {
+  const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes === 3 && page.context().pages().length > 1) {
+    await page.getByLabel('City').evaluate(input => { input.value = 'private'; });
+  }
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'patch', driver);
+  assert.equal(code, 2);
+  assert.equal(result.reason, 'SECOND_SAVE_MISMATCH');
+  assert.deepEqual(result.mismatch, {
+    save: 2,
+    httpStatus: 200,
+    expected: ['original', 'original'],
+    observed: ['original', 'changed'],
+  });
+  assert.deepEqual(result.left, ['original', 'original']);
+  assert.equal(server.writes.length, 3);
+  assert.ok(!existsSync(spec));
+
+  const text = await recordWith(t, 'patch', driver, { json: false });
+  assert.equal(text.code, 2);
+  assert.match(text.result, /At the failed check.*Field 2  changed \(expected original\)/s);
+  assert.match(text.result, /Left in the record.*Field 2  city  original/s);
+  assert.equal(text.server.writes.length, 3);
+  assert.ok(!existsSync(text.spec));
+});
 
 test('does not generate a regression from a single stale snapshot', async (t) => {
   const driver = `let writes = 0;
@@ -351,6 +466,7 @@ export async function open(page) {
   assert.equal(result.status, 'inconclusive');
   assert.equal(result.stage, 'stale:first');
   assert.equal(result.reason, 'The result changed during confirmation.');
+  assert.ok(!('mismatch' in result));
   assert.equal(server.writes.length, 6);
   assert.ok(!existsSync(spec));
 });
