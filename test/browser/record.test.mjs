@@ -465,6 +465,49 @@ export async function open(page) {
   assert.ok(!existsSync(spec));
 });
 
+for (const [writes, side] of [[6, 'first'], [12, 'second']]) {
+  test('rejects a stale pair that recovers after closing the editors: ' + side, async (t) => {
+    const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes === ${writes} && page.context().pages().length > 1) {
+    await page.getByLabel('${side === 'first' ? 'Name' : 'City'}').evaluate(input => {
+      input.value = '${side === 'first' ? 'Ada' : 'York'}';
+    });
+  }
+}`;
+    const { code, result, spec, server } = await recordWith(t, 'patch', driver);
+    assert.equal(code, 2, JSON.stringify(result));
+    assert.equal(result.status, 'inconclusive');
+    assert.equal(result.stage, 'stale:' + side);
+    assert.equal(result.reason, 'The result changed after closing the editors.');
+    assert.deepEqual(result.left, ['original', 'original']);
+    assert.equal(server.writes.length, writes);
+    assert.ok(!existsSync(spec));
+  });
+}
+
+test('checks stored values again after closing the editors', async (t) => {
+  const driver = `let writes = 0;
+let closed = false;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PUT') writes++; });
+  closed = writes === 6 && page.context().pages().length === 1;
+}
+export async function read(request, url) {
+  const profile = await (await request.get(new URL('/profile', url).href)).json();
+  return closed ? { ...profile, name: 'Lee' } : profile;
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'full', driver);
+  assert.equal(code, 2, JSON.stringify(result));
+  assert.equal(result.status, 'inconclusive');
+  assert.equal(result.stage, 'stale:first');
+  assert.equal(result.reason, 'Editor and stored values disagree.');
+  assert.equal(result.readSource, 'helper');
+  assert.equal(server.writes.length, 6);
+  assert.ok(!existsSync(spec));
+});
+
 for (const retryStatus of [200, 503]) {
   test('reports a conflict retry with HTTP ' + retryStatus, async (t) => {
     const driver =

@@ -212,7 +212,7 @@ for (const scenario of ['stale:first', 'stale:second']) {
   });
 }
 
-test('confirms a delayed loss with a third read and no extra writes', async (t) => {
+test('rechecks a delayed loss after closing the editors without extra writes', async (t) => {
   const { context, url, edit, read, writes } = await editor(t, 'json', {
     afterSave: (count) => ({ title: count === 1 ? 'Draft' : 'Final', notes: 'One\nTwo' }),
   });
@@ -226,7 +226,20 @@ test('confirms a delayed loss with a third read and no extra writes', async (t) 
     code: 'OVERWRITTEN',
     phase: 'confirmation',
   });
-  assert.deepEqual(titles, ['Draft', 'Final', 'Final']);
+  assert.deepEqual(titles, ['Draft', 'Final', 'Final', 'Final']);
+  assert.equal(writes(), 3);
+});
+
+test('stops if an editor fails to close after an apparent loss', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'json');
+  const { recording } = await capture(context, url, edit, streamed, read);
+  const open = async (page) => {
+    await streamed(page);
+    page.once('request', () => {
+      page.close = async () => { throw new Error('close failed'); };
+    });
+  };
+  await assert.rejects(replay(context, recording, 'stale:first', open, read), /close both editors/);
   assert.equal(writes(), 3);
 });
 

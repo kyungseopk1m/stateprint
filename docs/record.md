@@ -133,10 +133,12 @@ invalidate the comparison.
 - Exit 0 means both orders preserved both edits.
 - Exit 3 means a stale save reverted the first change after its control
   passed. If the final values after the second save differ from the expected
-  pair, the recorder waits 250 ms and reopens the editor to confirm the mismatch. If both edits appear
-  to survive at first and one disappears on the next check, this takes
-  a third read. A change during loss confirmation makes the result
-  inconclusive. Only confirmed directions go into the optional regression.
+  pair, the recorder waits 250 ms and reopens the editor to confirm the mismatch.
+  A loss that appears during confirmation also needs another matching read.
+  On `main` (unreleased), the recorder then closes both editing tabs and checks
+  any apparent overwrite once more in a fresh tab, using the read helper too
+  if supplied. If the result changes or cannot be verified, replay stops
+  before the next reset and no regression is written.
   A recovery after the final check can still look like an overwrite.
 - Exit 2 stops the comparison. With `--json`, a single matching write
   rejected with HTTP 409 or 412 returns `status: "conflict"`, `httpStatus`

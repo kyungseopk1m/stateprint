@@ -674,6 +674,7 @@ export async function replay(
       return save(page, [[f, f.before]], f === first ? 'first-save' : 'second-save');
     },
   });
+  let closeFailed = false;
   const result = await concurrentEdit({
     scenario,
     confirmAfterMs: 250,
@@ -682,11 +683,27 @@ export async function replay(
     read,
     first: change('a', a),
     second: change('b', b),
-    close: (page) => page.close(),
+    close: async (page) => {
+      try {
+        await page.close();
+      } catch (error) {
+        closeFailed = true;
+        throw error;
+      }
+    },
   })
-    .catch((error) => {
-      if (error instanceof ConcurrentEditError && error.code === 'UNSTABLE_RESULT')
+    .catch(async (error) => {
+      if (!(error instanceof ConcurrentEditError)) throw error;
+      if (error.code === 'UNSTABLE_RESULT')
         throw new RecordingError('The result changed during confirmation.');
+      if (error.code === 'OVERWRITTEN' && error.confirmed) {
+        if (closeFailed) throw new RecordingError('Could not close both editors.');
+        const current = await read();
+        const overwritten = scenario.endsWith(':first')
+          ? current.a === a.after && current.b === b.before
+          : current.a === a.before && current.b === b.after;
+        if (!overwritten) throw new RecordingError('The result changed after closing the editors.');
+      }
       throw error;
     })
     .finally(checkWrites);
