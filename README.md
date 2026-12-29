@@ -62,7 +62,8 @@ Review it before choosing `--infer-read`. Execution requires `--run`. This comma
 Already have a page object or an API reader? On `main`,
 [`stateprint.concurrentEdit`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/concurrent-edit.md)
 runs a pair of edits in either order and checks what each tab loaded and what
-the server kept. Use `stateprint.editCases` to register four independent tests.
+the server kept. For two text fields, [reuse your locators and one Save button](https://github.com/kyungseopk1m/stateprint/blob/main/docs/concurrent-edit.md#reuse-two-inputs-and-one-save-button).
+Use `stateprint.editCases` to register four independent tests.
 This API is not included in npm 0.3.0.
 
 ## Add a check to an existing Playwright test

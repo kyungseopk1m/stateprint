@@ -23,23 +23,50 @@ interface Edit<Editor, Row, K extends keyof Row> {
   save: (editor: Editor, value: NoInfer<Row[K]>) => Awaitable<unknown>;
 }
 
+interface EditorCheck<Editor, Row>
+  extends Pick<CheckOptions, 'timeoutMs' | 'intervalMs' | 'confirmAfterMs'> {
+  /** Each case needs a fresh record. The suffix selects the first writer. */
+  scenario: EditCase;
+  /** Return a fresh editor after the record has loaded. Polling applies only to read(). */
+  open: () => Awaitable<Editor>;
+  /** Independently read the persisted fields. */
+  read: () => Awaitable<Row>;
+  close?: (editor: Editor) => Awaitable<unknown>;
+}
+
 export interface ConcurrentEditCheck<
   Editor extends object,
   Row extends object,
   A extends Key<Row>,
   B extends Key<Row>,
-> extends Pick<CheckOptions, 'timeoutMs' | 'intervalMs' | 'confirmAfterMs'> {
-  /** Each case needs a fresh record. The suffix selects the first writer. */
-  scenario: EditCase;
-  /** Return a fresh editor after the record has loaded. Polling applies only to read(). */
-  open: () => Awaitable<Editor>;
+> extends EditorCheck<Editor, Row> {
   /** Read both fields from the loaded editor without refreshing it. */
   inspect: (editor: Editor) => Awaitable<Pick<NoInfer<Row>, A | B>>;
-  /** Independently read the persisted fields. */
-  read: () => Awaitable<Row>;
   first: Edit<Editor, Row, A>;
   second: Edit<Editor, Row, B>;
-  close?: (editor: Editor) => Awaitable<unknown>;
+}
+
+interface TextEdit<Editor, Row, K extends keyof Row> {
+  field: K;
+  value: NoInfer<Row[K]> & string;
+  fill?: never;
+  save?: never;
+  input: (editor: Editor) => {
+    inputValue(): Awaitable<string>;
+    fill(value: string): Awaitable<unknown>;
+  };
+}
+
+export interface ConcurrentTextEditCheck<
+  Editor extends object,
+  Row extends object,
+  A extends Key<Row>,
+  B extends Key<Row>,
+> extends EditorCheck<Editor, Row> {
+  first: TextEdit<Editor, Row, A>;
+  second: TextEdit<Editor, Row, B>;
+  save: (editor: Editor) => Awaitable<unknown>;
+  inspect?: never;
 }
 
 export interface ConcurrentEditReport {
@@ -89,6 +116,45 @@ function keys(input: object, allowed: string[]) {
     throw new TypeError(`Expected only these keys: ${allowed.join(', ')}.`);
 }
 
+function textFields<Editor, Row, A extends keyof Row, B extends keyof Row>(
+  first: TextEdit<Editor, Row, A>,
+  second: TextEdit<Editor, Row, B>,
+  save: (editor: Editor) => Awaitable<unknown>,
+) {
+  if (typeof save !== 'function') throw new TypeError('Provide a shared save function.');
+  function bind<K extends keyof Row>(edit: TextEdit<Editor, Row, K>) {
+    keys(edit, ['field', 'value', 'input']);
+    const { field, value, input } = edit;
+    if (typeof input !== 'function' || typeof value !== 'string')
+      throw new TypeError('Each text edit requires an input function and a string value.');
+    const locate = (editor: Editor) => {
+      const control = input(editor);
+      if (typeof control?.fill !== 'function' || typeof control.inputValue !== 'function')
+        throw new TypeError('Expected an input with fill() and inputValue().');
+      return control;
+    };
+    return {
+      change: {
+        field,
+        value,
+        fill: (editor: Editor) => locate(editor).fill(value),
+        save: (editor: Editor) => save(editor),
+      },
+      read: (editor: Editor) => locate(editor).inputValue(),
+    };
+  }
+  const left = bind(first);
+  const right = bind(second);
+  return {
+    first: left.change,
+    second: right.change,
+    inspect: async (editor: Editor) => ({
+      [left.change.field]: await left.read(editor),
+      [right.change.field]: await right.read(editor),
+    }),
+  };
+}
+
 type Pair = readonly [FieldValue, FieldValue];
 
 export async function concurrentEdit<
@@ -96,11 +162,14 @@ export async function concurrentEdit<
   Row extends Record<string, any>,
   A extends Key<Row>,
   B extends Key<Row>,
->(check: ConcurrentEditCheck<Editor, Row, A, B>): Promise<ConcurrentEditReport> {
+>(
+  check: ConcurrentEditCheck<Editor, Row, A, B> | ConcurrentTextEditCheck<Editor, Row, A, B>,
+): Promise<ConcurrentEditReport> {
+  const text = check && typeof check === 'object' && 'save' in check;
   keys(check, [
     'scenario',
     'open',
-    'inspect',
+    text ? 'save' : 'inspect',
     'read',
     'first',
     'second',
@@ -109,7 +178,9 @@ export async function concurrentEdit<
     'intervalMs',
     'confirmAfterMs',
   ]);
-  const { scenario, open, inspect, read, close } = check;
+  const { scenario, open, read, close } = check;
+  const bindings = text ? textFields(check.first, check.second, check.save) : check;
+  const { inspect } = bindings;
   if (!editCases.includes(scenario))
     throw new TypeError('Choose a scenario from stateprint.editCases.');
   if (
@@ -118,10 +189,12 @@ export async function concurrentEdit<
     typeof read !== 'function' ||
     (close !== undefined && typeof close !== 'function')
   )
-    throw new TypeError('Provide open, inspect and read functions and an optional close function.');
+    throw new TypeError('Provide open and read functions, plus inspect or a shared save function.');
   const { timeoutMs = 0, intervalMs = 100, confirmAfterMs = 0 } = check;
   const timing = options({ timeoutMs, intervalMs, confirmAfterMs, action() {} }, scenario);
   function edit<K extends Key<Row>>(input: Edit<Editor, Row, K>) {
+    if (input && Object.hasOwn(input, 'input'))
+      throw new TypeError('Use input with a shared save function instead of inspect.');
     keys(input, ['field', 'value', 'fill', 'save']);
     const { field, value, fill, save } = input;
     if (fill !== undefined && typeof fill !== 'function')
@@ -135,24 +208,27 @@ export async function concurrentEdit<
       write: (editor: Editor) => save(editor, value),
     };
   }
-  const first = edit(check.first);
-  const second = edit(check.second);
+  const first = edit(bindings.first);
+  const second = edit(bindings.second);
   const [a, b] = scenario.endsWith(':first') ? [first, second] : [second, first];
   if (a.field === b.field) throw new TypeError('Choose two distinct edit fields.');
   const order = [a.field, b.field] as const;
   const stale = scenario.startsWith('stale:');
 
-  function pair(row: object, source: string): Pair {
+  function pair(row: object, source: string, requireText = false): Pair {
     if (!row || typeof row !== 'object' || Array.isArray(row))
       throw new TypeError(`${source} must return a record.`);
     function field(key: string) {
       const label = JSON.stringify(key);
       if (!Object.hasOwn(row, key)) throw new TypeError(`${source} is missing field ${label}.`);
-      return scalar((row as Record<string, unknown>)[key], `${source} field ${label}`);
+      const value = (row as Record<string, unknown>)[key];
+      if (requireText && typeof value !== 'string')
+        throw new TypeError(`${source} field ${label} must be a string for text inputs.`);
+      return scalar(value, `${source} field ${label}`);
     }
     return [field(a.field), field(b.field)];
   }
-  const before = pair(await read(), 'read() before editing');
+  const before = pair(await read(), 'read() before editing', text);
   const mid: Pair = [a.value, before[1]];
   const after: Pair = [a.value, b.value];
   const unchanged = order.filter((_, i) => before[i] === after[i]);
@@ -163,7 +239,10 @@ export async function concurrentEdit<
     return order.filter((_, i) => actual[i] !== expected[i]);
   }
   async function loaded(editor: Editor, expected: Pair, phase: 'open' | 'recheck' | 'filled') {
-    const fields = differences(pair(await inspect(editor), `inspect() at ${phase}`), expected);
+    const fields = differences(
+      pair(await inspect(editor), `inspect() at ${phase}`, text),
+      expected,
+    );
     if (fields.length) throw new ConcurrentEditError('EDITOR_MISMATCH', scenario, fields, phase);
   }
   async function persist(editor: Editor, index: 0 | 1) {

@@ -8,7 +8,54 @@ Use this check when two editors are allowed to change different fields of the
 same record. It tests one specific interleaving at a time. Writes happen in a
 known order, even when both tabs are already open.
 
-## Reuse the helpers from a passing test
+## Reuse two inputs and one Save button
+
+If a page object already exposes two text inputs, return it from `open`.
+Point each `input` at the locator on that editor and pass the existing
+submit helper once. Keep the API or database lookup in `read`.
+
+```ts
+import { stateprint } from 'stateprint';
+import { test, openProfile, readProfile } from './fixtures';
+
+for (const scenario of stateprint.editCases) {
+  test(scenario, async ({ context, profile }) => {
+    await stateprint.concurrentEdit({
+      scenario,
+      open: () => openProfile(context, profile.id),
+      read: () => readProfile(profile.id),
+      first: { field: 'name', value: 'Sam', input: form => form.name },
+      second: { field: 'city', value: 'Paris', input: form => form.city },
+      save: form => form.submit(),
+      close: form => form.page.close(),
+      confirmAfterMs: 250,
+    });
+  });
+}
+```
+
+Each locator needs `inputValue()` and `fill(value)`. Both fields must
+start as strings. If the API represents an empty input as `null`, convert
+that field to `''` in `read` only when the two mean the same thing.
+
+Stateprint reads both inputs when it opens a form and
+again after filling one field. It stops before submitting if the other
+field changed unexpectedly. Return the locator for the editor passed to
+`input` each time. A locator captured from the original page can point at
+the wrong tab. Start with distinct values on a disposable record. If both
+fields start with the same value, swapped locators can go undetected until
+after the first save.
+
+The shared `save` receives just the editor. Wait for all work triggered by
+the click, including any second request or socket update. If your submit
+helper also fills fields, use the per-field form below. Keep autosaves
+and inputs that need conversion on that form too.
+
+The [runnable example](../examples/playwright/concurrent.spec.mjs) starts its
+own local server and demonstrates both a merge and a lost update. From the
+repository root run `npm run demo:playwright` with Chromium installed.
+
+## Reuse separate edit helpers
 
 Suppose your test already has a disposable `profile` fixture, an editor helper
 and a way to read the saved profile through the API. Keep the fixture and split
@@ -36,10 +83,6 @@ for (const scenario of stateprint.editCases) {
   });
 }
 ```
-
-The [runnable example](../examples/playwright/concurrent.spec.mjs) starts its
-own local server and demonstrates both a merge and a lost update. From the
-repository root run `npm run demo:playwright` with Chromium installed.
 
 ## When a field saves on blur
 
@@ -73,7 +116,7 @@ The [two PATCH requests example](../examples/playwright/concurrent.spec.mjs)
 saves the city and then the name on every click. Both requests succeed.
 In the stale cases one of them restores the other tab's old value.
 
-Use the same `save` helper for both edits. Click once and wait for the app
+Use one shared `save` for both text inputs or pass the same helper to each edit. Click once and wait for the app
 to finish both requests. If either operation fails, throw from the helper.
 A fresh `read` should return both persisted fields, even if you have to read
 two resources. Use a separate check for any other setting that could change.
@@ -107,12 +150,12 @@ both modes can mean that the setup or a single save is already broken.
 - `open()` must return a distinct editor object each time. Use the same
   record ID, and wait for the form to finish loading. Two different wrappers
   for the same page cannot be detected. Clean up partial opens yourself.
-- `inspect(editor)` returns the two visible values without reloading or
+- With per-field helpers, `inspect(editor)` returns both visible values without reloading or
   refetching the record. `read()` gets the same fields from an independent
   source such as an API, database or fresh browser context. Normalize both
   to strings, finite numbers, booleans or null. Only the two named own
   properties are compared. Other fields are ignored.
-- Each `save(editor, value)` edits its own field and waits for the app to
+- Each per-field `save(editor, value)` edits its own field and waits for the app to
   finish. Use an arrow or a bound function for methods that depend on
   `this`. Neither the reporter nor the TypeScript compiler is required.
 - Optional `close(editor)` runs for every returned editor in reverse order.

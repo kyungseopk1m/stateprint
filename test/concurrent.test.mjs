@@ -276,3 +276,149 @@ test('propagates a failed loss confirmation without repeating either save', asyn
   assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
   assert.deepEqual(events.slice(-2), ['close1', 'close0']);
 });
+
+function textFixture(scenario) {
+  const row = { name: 'Lee', city: 'London' };
+  const saves = [];
+  const closed = [];
+  const field = (key) => (page) => ({
+    inputValue: () => page[key],
+    fill: (value) => {
+      page[key] = value;
+    },
+  });
+  const check = {
+    scenario,
+    open: () => ({ ...row }),
+    read: () => ({ ...row }),
+    first: { field: 'name', value: 'Sam', input: field('name') },
+    second: { field: 'city', value: 'Oslo', input: field('city') },
+    save(page) {
+      assert.equal(arguments.length, 1);
+      saves.push({ ...page });
+      Object.assign(row, page);
+    },
+    close: (page) => closed.push(page),
+    confirmAfterMs: 1,
+  };
+  return { check, row, saves, closed };
+}
+
+test('reuses the inputs and a single submit helper in either order', async () => {
+  for (const scenario of stateprint.editCases) {
+    const { check, saves, closed } = textFixture(scenario);
+    const nameFirst = scenario.endsWith('first');
+    if (scenario.startsWith('serial')) {
+      await run(check);
+      assert.deepEqual(saves[1], { name: 'Sam', city: 'Oslo' });
+    } else {
+      await assert.rejects(run(check), {
+        code: 'OVERWRITTEN',
+        fields: [nameFirst ? 'name' : 'city'],
+        confirmed: true,
+      });
+    }
+    assert.deepEqual(
+      saves[0],
+      nameFirst ? { name: 'Sam', city: 'London' } : { name: 'Lee', city: 'Oslo' },
+    );
+    assert.equal(saves.length, 2);
+    assert.equal(closed.length, 2);
+  }
+});
+
+test('rejects ambiguous text helpers before opening a tab', async () => {
+  const { check } = textFixture('stale:first');
+  let opens = 0;
+  check.open = () => {
+    opens++;
+    return {};
+  };
+  for (const change of [
+    { save: null },
+    { inspect: () => ({}) },
+    { second: { ...check.second, save() {} } },
+    { first: { ...check.first, fill() {} } },
+    { first: { ...check.first, input: null } },
+    { first: { ...check.first, value: 3 } },
+  ])
+    await assert.rejects(run({ ...check, ...change }), TypeError);
+  const { save, ...missing } = check;
+  await assert.rejects(run(missing), /shared save/);
+  await assert.rejects(run({ ...missing, inspect: () => ({}) }), /shared save/);
+  await assert.rejects(run({ ...check, read: () => ({ name: 'Lee', city: null }) }), {
+    message: 'read() before editing field "city" must be a string for text inputs.',
+  });
+  assert.equal(opens, 0);
+});
+
+test('checks both controls and refuses to submit a refreshed or miswired form', async () => {
+  for (const mode of ['refresh', 'duplicate', 'missing fill', 'wrong value']) {
+    const { check, row, saves, closed } = textFixture('stale:first');
+    if (mode === 'refresh') {
+      check.second.input = (page) => ({
+        inputValue: () => page.city,
+        fill: (city) => Object.assign(page, row, { city }),
+      });
+    } else if (mode === 'duplicate') {
+      row.city = row.name;
+      check.second.input = check.first.input;
+    } else if (mode === 'missing fill') {
+      check.second.input = (page) => ({ inputValue: () => page.city });
+    } else {
+      check.second.input = () => ({ inputValue: () => null, fill() {} });
+    }
+    const invalid = mode === 'missing fill' || mode === 'wrong value';
+    await assert.rejects(
+      run(check),
+      invalid ? TypeError : { code: 'EDITOR_MISMATCH', phase: 'filled' },
+    );
+    assert.equal(saves.length, mode === 'refresh' ? 1 : 0);
+    assert.equal(closed.length, invalid ? 1 : 2);
+  }
+});
+
+test('propagates a shared save failure and skips the other edit', async () => {
+  const { check, closed } = textFixture('stale:second');
+  let saves = 0;
+  const failure = new Error('second request failed');
+  check.save = async () => {
+    saves++;
+    throw failure;
+  };
+  await assert.rejects(run(check), (error) => error === failure);
+  assert.equal(saves, 1);
+  assert.equal(closed.length, 2);
+});
+
+test('reports a field cleared by a save as a persisted mismatch', async () => {
+  for (const at of [1, 2]) {
+    const { check, row, saves } = textFixture('serial:first');
+    const submit = check.save;
+    check.save = (page) => {
+      submit(page);
+      if (saves.length === at) row.city = null;
+    };
+    await assert.rejects(run(check), {
+      code: at === 1 ? 'FIRST_SAVE_MISMATCH' : 'SECOND_SAVE_MISMATCH',
+      fields: ['city'],
+      confirmed: at === 2,
+    });
+    assert.equal(saves.length, at);
+  }
+});
+
+test('polls through a transient null after saving a text input', async () => {
+  const { check, row, saves } = textFixture('serial:first');
+  let pending = true;
+  check.read = () => {
+    if (pending && saves.length === 1) {
+      pending = false;
+      return { ...row, city: null };
+    }
+    return { ...row };
+  };
+  const result = await run({ ...check, timeoutMs: 2000, intervalMs: 1 });
+  assert.deepEqual(result.attempts, [3, 2]);
+  assert.equal(saves.length, 2);
+});

@@ -2,7 +2,6 @@ import { expect, test } from 'playwright/test';
 import { stateprint } from 'stateprint';
 import { startProfile } from './profile.mjs';
 
-const fill = (label) => (page, value) => page.getByLabel(label).fill(value);
 const save = async (page) => {
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('status')).toHaveText('Profile saved');
@@ -22,17 +21,15 @@ for (const mode of ['PATCH', 'PUT', 'two PATCH requests']) {
             await page.goto(app.baseURL + path);
             return page;
           },
-          inspect: async (page) => ({
-            name: await page.getByLabel('Name').inputValue(),
-            city: await page.getByLabel('City').inputValue(),
-          }),
           read: async () => {
             const response = await request.get(app.baseURL + '/profile');
             expect(response.ok()).toBeTruthy();
             return response.json();
           },
-          first: { field: 'name', value: 'Sam', fill: fill('Name'), save },
-          second: { field: 'city', value: 'Paris', fill: fill('City'), save },
+          first: { field: 'name', value: 'Sam', input: (page) => page.getByLabel('Name') },
+          second: { field: 'city', value: 'Paris', input: (page) => page.getByLabel('City') },
+          save,
+          confirmAfterMs: 150,
           close: (page) => page.close(),
         });
 
@@ -40,6 +37,7 @@ for (const mode of ['PATCH', 'PUT', 'two PATCH requests']) {
         if (mode !== 'PATCH' && scenario.startsWith('stale')) {
           await expect(result).rejects.toMatchObject({
             code: 'OVERWRITTEN',
+            confirmed: true,
             fields: [scenario === 'stale:first' ? 'name' : 'city'],
           });
         } else {

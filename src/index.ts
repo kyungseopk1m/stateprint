@@ -107,5 +107,5 @@ async function verify(check: CollectionCheck | UpdateInput) {
 export const stateprint = { verify, concurrentEdit, editCases };
 
 export { ConcurrentEditError } from './concurrent.js';
-export type { ConcurrentEditCheck, ConcurrentEditReport, EditCase } from './concurrent.js';
+export type { ConcurrentEditCheck, ConcurrentTextEditCheck, ConcurrentEditReport, EditCase } from './concurrent.js';
 export { storedPairReader } from './stored.js';

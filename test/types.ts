@@ -485,3 +485,13 @@ stateprint.concurrentEdit({
   // @ts-expect-error The active field is boolean.
   second: { field: 'active', value: 'wrong', save() {} },
 });
+
+declare function textBox(): { inputValue(): string; fill(value: string): void };
+stateprint.concurrentEdit({
+  scenario: 'serial:first',
+  open: () => ({ title: textBox(), notes: textBox(), submit() {} }),
+  read: () => ({ title: 'Draft', notes: 'Original' }),
+  first: { field: 'title', value: 'Published', input: editor => editor.title },
+  second: { field: 'notes', value: 'Updated', input: editor => editor.notes },
+  save: editor => editor.submit(),
+});

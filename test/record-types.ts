@@ -1,5 +1,6 @@
 import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
+import { stateprint } from 'stateprint';
 import { capture, leftover, replay, WriteConflict } from 'stateprint/record';
 import Summary = require('stateprint/summary');
 
@@ -11,3 +12,32 @@ const conflict: 409 | 412 = new WriteConflict(412, 'second-save').status;
 
 replay(context, recording, 'stale:first', undefined, (request, url) => request.get(url));
 leftover(context, recording, undefined, () => ({ name: 'Lee', city: 'York' }));
+
+declare const textPage: import('playwright').Page;
+const textProfile = {
+  open: () => Promise.resolve(textPage),
+  read: async () => ({ name: 'Lee', city: 'London', days: 7 }),
+  scenario: 'stale:first' as const,
+};
+stateprint.concurrentEdit({
+  ...textProfile,
+  first: { field: 'name', value: 'Sam', input: page => page.getByLabel('Name') },
+  second: { field: 'city', value: 'Oslo', input: page => page.getByLabel('City') },
+  save: page => page.getByRole('button').click(),
+  close: page => page.close(),
+});
+const textForm = {
+  ...textProfile,
+  first: { field: 'name' as const, value: 'Sam', input: () => textPage.getByLabel('Name') },
+  second: { field: 'city' as const, value: 'Oslo', input: () => textPage.getByLabel('City') },
+  save: () => Promise.resolve(),
+};
+stateprint.concurrentEdit({
+  ...textForm,
+  // @ts-expect-error Text inputs require a persisted string.
+  first: { ...textForm.first, field: 'days', value: '9' },
+});
+// @ts-expect-error Shared save cannot be mixed with per-field save.
+stateprint.concurrentEdit({ ...textForm, first: { ...textForm.first, save() {} } });
+// @ts-expect-error A text edit must have a shared save.
+stateprint.concurrentEdit({ ...textForm, save: undefined });
