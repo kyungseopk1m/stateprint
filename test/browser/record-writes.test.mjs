@@ -61,10 +61,242 @@ for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded'])
   test('matches multiline fields across capture and replay in ' + type, async (t) => {
     const { context, url, edit, read } = await editor(t, type);
     const { recording } = await capture(context, url, edit, undefined, read);
+    assert.equal(recording.buttonCss, undefined);
     assert.equal(recording.fields[0].css, 'input[name="title"]');
     assert.deepEqual(recording.keys, ['title', 'notes']);
     await replay(context, recording, 'serial:first', undefined, read);
     assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+  });
+}
+
+async function editSecond(page) {
+  await page.getByTestId('heading').fill('Final');
+  await page.locator('textarea').fill('Three\nFour');
+  await page.locator('form > :last-child').click();
+}
+
+for (const [attribute, control] of [
+  ['id', '<input type="submit" data-testid="secret-key" id="save-bottom" value="Save">'],
+  ['data-testid', '<button data-testid="save-bottom"><span>Save</span></button>'],
+]) {
+  test('keeps the demonstrated Save by ' + attribute + ' when buttons move', async (t) => {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    let visits = 0;
+    const open = (page) =>
+      page.locator('button').evaluate(
+        (other, { control, first }) => {
+          other.addEventListener('click', () => {
+            other.form.elements.namedItem('title').value = 'Wrong';
+          });
+          other.insertAdjacentHTML(first ? 'afterend' : 'beforebegin', control);
+        },
+        { control, first: ++visits === 1 },
+      );
+    const { recording } = await capture(context, url, editSecond, open, read);
+    assert.equal(recording.button, 'Save');
+    assert.match(recording.buttonCss, new RegExp(attribute + '="save-bottom"'));
+    await replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read);
+    assert.equal(writes(), 3);
+    assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+  });
+}
+
+test('stops after the demonstration if neither Save has a usable marker', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((other) => {
+      other.id = 'duplicate';
+      other.after(other.cloneNode(true));
+      other.nextElementSibling.dataset.testid = 'private-token';
+    });
+  await assert.rejects(capture(context, url, editSecond, open, read), (error) => {
+    assert.match(error.message, /multiple buttons/i);
+    assert.doesNotMatch(error.message, /private-token/);
+    return true;
+  });
+  assert.equal(writes(), 1);
+});
+
+test('does not switch to another Save when the recorded button changes', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((other) => {
+      other.insertAdjacentHTML('afterend', '<button id="chosen">Save</button>');
+    });
+  const { recording } = await capture(context, url, editSecond, open, read);
+  for (const change of ['missing', 'renamed', 'duplicate']) {
+    const changed = async (page) => {
+      await open(page);
+      await page.locator('#chosen').evaluate((button, change) => {
+        if (change === 'missing') button.remove();
+        if (change === 'renamed') button.setAttribute('aria-label', 'Archive');
+        if (change === 'duplicate') button.before(button.cloneNode(true));
+      }, change);
+    };
+    await assert.rejects(replay(context, recording, 'serial:first', changed, read), /recorded Save button/);
+    assert.equal(writes(), 1);
+  }
+  const changeOnEdit = async (page) => {
+    await open(page);
+    await page.locator('textarea').evaluate((notes) => {
+      notes.oninput = () => document.querySelector('#chosen').remove();
+    });
+  };
+  await assert.rejects(replay(context, recording, 'stale:first', changeOnEdit, read), /recorded Save button/);
+  assert.equal(writes(), 2);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'Three\r\nFour' });
+});
+
+test('ignores hidden Save buttons, tabs and buttons with different accessible names', async (t) => {
+  const { context, url, read } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('form').evaluate((form) => {
+      form.insertAdjacentHTML(
+        'beforeend',
+        '<div hidden><button>Save</button></div><button role="tab">Save</button>' +
+          '<button aria-label="Save address">Save</button>',
+      );
+    });
+  const submit = async (page) => {
+    await page.getByTestId('heading').fill('Final');
+    await page.locator('textarea').fill('Three\nFour');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+  };
+  const { recording } = await capture(context, url, submit, open, read);
+  assert.equal(recording.buttonCss, undefined);
+  await replay(context, recording, 'serial:first', open, read);
+});
+
+test('checks the button again when reopening the demonstrated edit', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  let visits = 0;
+  const open = (page) =>
+    page.locator('button').evaluate((other, first) => {
+      if (first) other.insertAdjacentHTML('afterend', '<button id="chosen">Save</button>');
+      other.outerHTML = '<input type="button" value="Save">';
+    }, ++visits === 1);
+  await assert.rejects(capture(context, url, editSecond, open, read), /recorded Save button no longer/);
+  assert.equal(writes(), 1);
+});
+
+test('uses the accessible name when another Save has an indirect label', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((other) => {
+      other.setAttribute('aria-labelledby', 'action');
+      other.textContent = 'Other';
+      other.insertAdjacentHTML(
+        'afterend',
+        '<span id="action">Save</span><button id="chosen">Save</button>',
+      );
+    });
+  const { recording } = await capture(context, url, editSecond, open, read);
+  assert.match(recording.buttonCss, /chosen/);
+  await assert.rejects(replay(context, recording, 'serial:first', undefined, read), /recorded Save button/);
+  assert.equal(writes(), 1);
+});
+
+test('waits for the marked Save to appear when reopening', async (t) => {
+  const { context, url, read } = await editor(t, 'application/x-www-form-urlencoded');
+  let visits = 0;
+  const open = (page) =>
+    page.locator('button').evaluate((other, first) => {
+      other.innerHTML = '<img alt="Save">';
+      const add = () => other.insertAdjacentHTML('afterend', '<button id="chosen">Save</button>');
+      if (first) add();
+      else setTimeout(add, 500);
+    }, ++visits === 1);
+  const { recording } = await capture(context, url, editSecond, open, read);
+  assert.match(recording.buttonCss, /chosen/);
+});
+
+test('stops if the original marker and the only Save now point to different buttons', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  let visits = 0;
+  const open = (page) =>
+    page.locator('button').evaluate((button, first) => {
+      button.outerHTML = '<input type="button" value="Apply" id="chosen" aria-label="Save">';
+      const chosen = document.querySelector('#chosen');
+      chosen.onclick = () => chosen.form.requestSubmit();
+      if (!first) {
+        chosen.removeAttribute('aria-label');
+        chosen.insertAdjacentHTML('afterend', '<button>Save</button>');
+      }
+    }, ++visits === 1);
+  await assert.rejects(capture(context, url, editSecond, open, read), /recorded Save button no longer/);
+  assert.equal(writes(), 1);
+});
+
+for (const id of ['ember15', '_r_b_', ':ra:']) {
+  test('declines ambiguous Save buttons with generated ID ' + id, async (t) => {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = (page) =>
+      page.locator('button').evaluate((other, id) => {
+        const target = other.cloneNode(true);
+        target.id = id;
+        other.after(target);
+      }, id);
+    await assert.rejects(capture(context, url, editSecond, open, read), /Multiple buttons/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('keeps a stable marker when only one of two Save buttons is visible', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((other) => {
+      other.hidden = true;
+      other.insertAdjacentHTML('afterend', '<button id="chosen">Save</button>');
+    });
+  const { recording } = await capture(context, url, editSecond, open, read);
+  await assert.rejects(replay(context, recording, 'serial:first', undefined, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+test('keeps the selector when the only visible Save appears after editing', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((other) => {
+      other.hidden = true;
+      other.form.oninput = () => {
+        if (!document.querySelector('#chosen'))
+          other.insertAdjacentHTML('afterend', '<button id="chosen">Save</button>');
+      };
+    });
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.match(recording.buttonCss, /chosen/);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('stops before a different Save replaces the only recorded button', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((button) => {
+      button.id = 'save-profile';
+    });
+  const { recording } = await capture(context, url, edit, open, read);
+  await assert.rejects(replay(context, recording, 'serial:first', undefined, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+for (const markup of [
+  '<button>Save <span hidden>Saving…</span></button>',
+  '<button>Save <span aria-hidden="true">↓</span></button>',
+  '<button aria-labelledby="action">Confirm</button><span id="action">Save</span>',
+  '<input type="image" alt="Save">',
+]) {
+  test('stops on a second Save present only during editing: ' + markup, async (t) => {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const edit = async (page) => {
+      await page.locator('button').evaluate((button, markup) => {
+        button.innerHTML = '<img alt="Disk">Save';
+        button.insertAdjacentHTML('beforebegin', markup);
+      }, markup);
+      await editSecond(page);
+    };
+    await assert.rejects(capture(context, url, edit, undefined, read), /Multiple buttons/);
+    assert.equal(writes(), 1);
   });
 }
 

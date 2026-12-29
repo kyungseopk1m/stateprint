@@ -6,7 +6,8 @@ webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
 [Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
-Keep your existing Playwright version. The CLI loads `playwright` and the
+Use a Playwright version with `locator.and()` to replay marked buttons on
+`main` (unreleased). The CLI loads `playwright` and the
 generated spec imports `playwright/test`. If your package manager only exposes
 `@playwright/test`, add `playwright` at the same version as your runner.
 For a new project, run `npm install -D playwright` and `npx playwright install chromium`.
@@ -295,8 +296,30 @@ app with service workers blocked.
 
 ## Supported editors
 
-The recorder needs one button whose name starts with Save, Update, Apply
-or Submit. For each input or textarea it uses the first unique selector
+Click a button whose name starts with Save, Update, Apply or Submit.
+Do not click other buttons during the demonstration, including inputs
+with `type="button"`. Use an [open helper](#edit-by-hand-with-existing-helpers) for setup.
+
+On `main` (unreleased), the recorder can distinguish two Save buttons.
+It keeps the clicked button's unique `data-testid` or a unique, simple
+`id`, even if only one Save is visible. It skips identifiers that look
+sensitive. To avoid common generated IDs, a button ID must start with
+a letter and contain only ASCII letters, underscores and hyphens.
+
+For example, give the lower button `id="save-bottom"` if both buttons
+say Save. Use simple labels and **keep each identifier tied to one action**.
+Reusing an identifier for a different Save with the same name can cause
+the wrong click. The terminal preview and generated spec include the
+selected identifier.
+
+The recorder checks the selector and exact accessible name when it
+reopens the editor. If no matching name is visible until you edit, the
+check runs after filling the fields. It waits up to two seconds for a
+match before each click. Without a usable identifier, the recorder relies
+on a single button name. It stops if it detects duplicate labels at the
+click or multiple matching buttons on the next visit.
+
+For each input or textarea the recorder uses the first unique selector
 from `name`, `data-testid`, `placeholder`, `aria-label`, `id` and `data-name`.
 If an editor generates a new ID each time, a unique `data-name` on the same
 kind of control can replace the missing ID on the first reopen. When both

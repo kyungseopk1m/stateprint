@@ -7,8 +7,10 @@ const writeWindowMs = 350;
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
-type Capture<T extends Field = Candidate> = { fields: T[]; button: string };
-type Recording = Capture<Field> & {
+type SaveButton = { button: string; buttonCss?: string };
+type Click = SaveButton & { fields: Candidate[]; repeated: boolean };
+type Recording = SaveButton & {
+  fields: Field[];
   url: string;
   method: string;
   path: string;
@@ -66,16 +68,24 @@ function listen() {
     const metadata = [labels, el.getAttribute('data-name'), el.getAttribute('data-testid')].join(
       ' ',
     );
+    return /cc-/i.test(labels) || sensitiveMarker(metadata);
+  }
+  function sensitiveMarker(metadata: string) {
     const words = metadata
       .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2');
     return (
-      /cc-/i.test(labels) ||
       /password|passwd|passphrase|secret|token|credential|passcode|api[ _-]?key|authorization|cookie|one-time-code/i.test(
         metadata,
       ) ||
       /(?:^|[^a-z0-9])(?:cc|pin|pwd|otp|ssn|cvv|cvc)(?:$|[^a-z0-9])/i.test(metadata + ' ' + words)
     );
+  }
+  function uniqueSelector(el: Element, attr: string) {
+    const value = el.getAttribute(attr);
+    if (!value) return;
+    const selector = el.localName + '[' + attr + '="' + CSS.escape(value) + '"]';
+    return document.querySelectorAll(selector).length === 1 ? selector : undefined;
   }
   function remember(event: Event) {
     const el = event.target;
@@ -101,12 +111,7 @@ function listen() {
         blocked = true;
         return;
       }
-      const unique = (attr: string) => {
-        const value = el.getAttribute(attr);
-        if (!value) return;
-        const selector = el.localName + '[' + attr + '="' + CSS.escape(value) + '"]';
-        return document.querySelectorAll(selector).length === 1 ? selector : undefined;
-      };
+      const unique = (attr: string) => uniqueSelector(el, attr);
       const primary =
         unique('name') ?? unique('data-testid') ?? unique('placeholder') ?? unique('aria-label');
       const id = primary ? undefined : unique('id');
@@ -128,19 +133,61 @@ function listen() {
     },
     true,
   );
+  const buttons = 'button,input[type=submit],input[type=button],input[type=image],[role=button]';
+  function buttonText(el: Element) {
+    if (el instanceof HTMLInputElement) return el.value;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let text = '';
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.parentElement?.closest('[hidden],[aria-hidden="true"]')) text += node.textContent;
+    }
+    return text;
+  }
+  function label(el: Element) {
+    const references = el.getAttribute('aria-labelledby')?.trim().split(/\s+/);
+    const linked = references?.map((id) => document.getElementById(id)?.textContent).join(' ');
+    const name =
+      linked?.trim() ||
+      el.getAttribute('aria-label') ||
+      (el instanceof HTMLInputElement && el.type === 'image' && el.alt) ||
+      buttonText(el).trim() ||
+      el.querySelector('img')?.alt ||
+      el.getAttribute('title') ||
+      '';
+    return name.trim().replace(/\s+/g, ' ');
+  }
+  function buttonSelector(btn: Element) {
+    for (const attr of ['data-testid', 'id']) {
+      const value = btn.getAttribute(attr);
+      if (!value || sensitiveMarker(value)) continue;
+      if (attr === 'id' && !/^[a-z][a-z_-]*$/i.test(value)) continue;
+      const css = uniqueSelector(btn, attr);
+      if (css) return css;
+    }
+  }
+  function buttonDetails(btn: Element) {
+    const button = label(btn);
+    const buttonCss = buttonSelector(btn);
+    if (buttonCss) return { button, buttonCss, repeated: false };
+    const repeated = Array.from(document.querySelectorAll(buttons)).some(
+      (el) =>
+        el !== btn &&
+        (!el.hasAttribute('role') || el.getAttribute('role') === 'button') &&
+        (label(el) === button ||
+          (el instanceof HTMLElement &&
+            !el.matches('[aria-label],[aria-labelledby]') &&
+            el.innerText.trim().replace(/\s+/g, ' ') === button)) &&
+        !el.closest('[aria-hidden="true"]') &&
+        el.checkVisibility({ visibilityProperty: true }),
+    );
+    return { button, repeated };
+  }
   document.addEventListener(
     'click',
     (event) => {
       if (!(event.target instanceof Element)) return;
-      const btn = event.target.closest('button,input[type=submit],[role=button]');
+      const btn = event.target.closest(buttons);
       if (!btn) return;
-      const button = (
-        btn instanceof HTMLInputElement
-          ? btn.value
-          : btn.getAttribute('aria-label') || btn.textContent || ''
-      )
-        .trim()
-        .replace(/\s+/g, ' ');
       const identifies = (selector: string, element: Element) => {
         const matches = document.querySelectorAll(selector);
         return matches.length === 1 && matches[0] === element;
@@ -154,8 +201,8 @@ function listen() {
             (!f.alternate || identifies(f.alternate.css, el)) &&
             (el as HTMLInputElement).value === f.after,
         );
-      const send = (window as unknown as { spRecord: (capture: Capture) => void }).spRecord;
-      send({ button, fields: valid ? [...edits.values()] : [] });
+      const send = (window as unknown as { spRecord: (capture: Click) => void }).spRecord;
+      send({ ...buttonDetails(btn), fields: valid ? [...edits.values()] : [] });
     },
     true,
   );
@@ -295,6 +342,23 @@ async function resolveSelector(page: Page, { css, alternate }: Candidate) {
   return chosen;
 }
 
+async function saveButton(page: Page, { button, buttonCss }: SaveButton) {
+  const named = page.getByRole('button', { name: button, exact: true });
+  if (buttonCss === undefined) return named;
+  const marker = page.locator(buttonCss);
+  const match = named.and(marker);
+  try {
+    await match.first().waitFor({ state: 'attached', timeout: 2000 });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new RecordingError('The recorded Save button no longer matches its selector and name.');
+    throw error;
+  }
+  if ((await marker.count()) !== 1)
+    throw new RecordingError('The recorded Save button is ambiguous.');
+  return match;
+}
+
 async function input(page: Page, field: Field) {
   const control = page.locator(field.css);
   // Some editors render empty controls before loading their model.
@@ -416,7 +480,7 @@ export async function capture(
 ): Promise<{ recording: Recording; target: string }> {
   const page = await visit(context, url, open);
   const origin = new URL(url).origin;
-  const clicks: Capture[] = [];
+  const clicks: Click[] = [];
   const writes: Request[] = [];
   let beforeClick = 0;
   let atNavigation: number | undefined;
@@ -453,7 +517,7 @@ export async function capture(
     );
   }
   try {
-    await page.exposeBinding('spRecord', ({ frame }, value: Capture) => {
+    await page.exposeBinding('spRecord', ({ frame }, value: Click) => {
       if (frame === page.mainFrame()) clicks.push(value);
     });
     await page.evaluate(listen);
@@ -513,6 +577,14 @@ export async function capture(
         if ((await input(fresh, f)) !== f.after)
           throw new RecordingError('Recorded changes did not persist.');
       }
+      const matches = await fresh.getByRole('button', { name: click.button, exact: true }).count();
+      if (click.buttonCss) {
+        if (matches) await saveButton(fresh, click);
+      } else if (click.repeated || matches > 1) {
+        throw new RecordingError(
+          'Multiple buttons share this name. Use a stable, non-sensitive data-testid or a simple id.',
+        );
+      }
     });
     if (reader) {
       const after = await snapshot(context, url, reader);
@@ -525,6 +597,7 @@ export async function capture(
       recording: {
         fields: click.fields.map(({ css, before, after }) => ({ css, before, after })),
         button: click.button,
+        ...(click.buttonCss && { buttonCss: click.buttonCss }),
         keys,
         ...(reader && { requiresReader: true }),
         ...(reader && source !== 'json' && { matchedBy: source }),
@@ -647,11 +720,12 @@ export async function replay(
   ) {
     const values = changes.map(([, v]) => v);
     const keys = changes.map(([f]) => r.keys[r.fields.indexOf(f)]!);
+    const button = await saveButton(p, r);
     if (new URL(p.url()).origin !== origin) throw new RecordingError('Unexpected origin.');
     checkWrites();
     const [write] = await Promise.all([
       p.waitForRequest((q) => isWrite(q, origin)),
-      p.getByRole('button', { name: r.button, exact: true }).click(),
+      button.click(),
     ]);
     if (
       !pending.delete(write) ||
