@@ -801,3 +801,33 @@ test('type-checks and runs a generated regression for streamed JSON', async (t) 
   assert.equal(types.code, 0, types.stdout + types.stderr);
   await checkGeneratedReplay(cwd);
 });
+
+test('closes Chromium before opening an editor if interrupted during launch', async (t) => {
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(
+    join(cwd, 'driver.mjs'),
+    `import { chromium } from 'playwright';
+const launch = chromium.launch.bind(chromium);
+chromium.launch = async (options) => {
+  const browser = await launch(options);
+  browser.on('disconnected', () => console.error('closed'));
+  process.emit('SIGINT', 'SIGINT');
+  return browser;
+};
+export function edit() { throw Error('unexpected edit'); }`,
+  );
+  const result = await run(
+    cwd,
+    resolve('dist/cli.js'),
+    'record',
+    'http://127.0.0.1:1/',
+    '--run',
+    '--driver',
+    'driver.mjs',
+    '--json',
+  );
+  assert.equal(result.code, 130, result.stderr);
+  assert.match(result.stderr, /closed/);
+  assert.deepEqual(JSON.parse(result.stdout), { status: 'interrupted', stage: 'setup', left: null });
+});

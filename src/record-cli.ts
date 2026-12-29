@@ -123,7 +123,15 @@ export async function record(args: string[]) {
     throw new Error('Export read(request, url) as a function.');
   if (v.helpers && !driver.open && !driver.read)
     throw new Error('Export open(page) or read(request, url) for --helpers.');
-  const browser = await chromium.launch({ headless: !!edit, handleSIGINT: false });
+  const interrupt = new AbortController();
+  const { signal } = interrupt;
+  // Closing the context stops further saves. A second Ctrl+C exits at once.
+  const stop = () => interrupt.abort();
+  process.once('SIGINT', stop);
+  const browser = await chromium.launch({ headless: !!edit, handleSIGINT: false }).catch((error) => {
+    process.off('SIGINT', stop);
+    throw error;
+  });
   let stage = 'setup';
   const cancelled = new Error('Cancelled.');
   const blockWorkers = !!v['block-service-workers'];
@@ -135,11 +143,6 @@ export async function record(args: string[]) {
     });
   let context: Awaited<ReturnType<typeof newContext>> | undefined;
   let captured: Awaited<ReturnType<typeof capture>> | undefined;
-  const interrupt = new AbortController();
-  const { signal } = interrupt;
-  // Closing the context stops further saves. A second Ctrl+C exits at once.
-  const stop = () => interrupt.abort();
-  process.once('SIGINT', stop);
   signal.addEventListener('abort', () => {
     process.off('SIGINT', stop);
     (context ?? browser).close().catch(() => {});
@@ -180,6 +183,7 @@ export async function record(args: string[]) {
     );
   }
   try {
+    signal.throwIfAborted();
     context = await newContext();
     stage = 'record';
     captured = await capture(
