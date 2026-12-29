@@ -124,8 +124,14 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     rmSync(cwd, { recursive: true, force: true });
   });
   const reasons = {
-    retry: /Multiple writes/,
-    extra: /Multiple writes/,
+    retry: /Multiple writes observed\. Check each request/,
+    extra: /Both values matched request 1 of 2 \(PATCH\)/,
+    earlier: /Both values matched request 2 of 2 \(PATCH\)/,
+    redirect: /Multiple writes observed\. Check each request/,
+    nested: /Multiple writes observed\. Check each request/,
+    stream: /Multiple writes observed\. Check each request/,
+    empty: /Multiple writes observed\. Check each request/,
+    third: /Multiple writes observed\. Check each request/,
     sensitive: /identifiable/,
     'private-name': /identifiable/,
     userPin: /identifiable/,
@@ -171,7 +177,22 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
  if(mode==='private-test-id')await page.locator('[name=city]').evaluate(el=>el.dataset.testid='password');
  if(mode==='no-write')await page.locator('button').evaluate(el=>el.onclick=null);
  if(mode==='driver')throw new Error('Write failed: private data');
- if(mode.startsWith('extra'))await page.locator('button').evaluate(el=>el.addEventListener('click',()=>setTimeout(()=>fetch('/extra',{method:'POST'}),200)));
+ if(mode==='redirect')await page.route('**/profile',route=>route.fulfill({status:308,headers:{location:'/profile/'}}));
+ const paired=['empty','third','earlier','nested','stream'].includes(mode);
+ if(paired)await page.evaluate(mode=>{
+   const send=window.fetch;
+   window.fetch=async (...args)=>{
+     const extra=()=>send('/private?apiKey=private',{method:'POST',body:new URLSearchParams({other:'test'})});
+     if(mode==='empty')await send('/extra',{method:'POST'});
+     else if(mode==='nested')await send('/extra',{...args[1],body:JSON.stringify({profile:JSON.parse(args[1].body)})});
+     else if(mode==='stream')await send(new Request('/extra',args[1]).clone());
+     else await extra();
+     const response=await send(...args);
+     if(mode==='third')await extra();
+     return response;
+   };
+ },mode);
+ if(mode.startsWith('extra'))await page.locator('button').evaluate(el=>el.addEventListener('click',()=>setTimeout(()=>fetch('/extra',{method:'POST',body:new URLSearchParams({other:'test'})}),200)));
  if(mode.endsWith('conflict')||mode==='hang')await page.route('**/profile',route=> mode==='hang'?undefined:route.fulfill({status:409,body:'{}'}));
  await page.locator('[name=name]').fill('Ada'+mode);
  await page.locator('[name=city]').fill('York'+mode);
@@ -188,6 +209,7 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
    return;
  }
  await page.getByRole('button').click();
+ if(paired)await page.getByText('Profile saved').waitFor();
  }`,
     );
     const r = await run(

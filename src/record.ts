@@ -237,11 +237,13 @@ async function matchWrite(
     if (!fields) return;
     if (fields === 'conflict') return expected && { keys: expected, source: 'response' as const };
     const { entries, source } = fields;
+    if (!entries.length) return;
     const keys: string[] = [];
     for (const [i, value] of values.entries()) {
       const matches = entries.filter(
         ([key, v]) => v === value && (!expected || expected[i] === key),
       );
+      if (!matches.length && entries.every(([, v]) => typeof v === 'string')) return false;
       if (matches.length !== 1) return;
       const key = matches[0]![0];
       if (keys.includes(key) || entries.filter(([k]) => k === key).length !== 1) return;
@@ -372,11 +374,29 @@ export async function capture(
   reader?: Reader,
 ): Promise<{ recording: Recording; target: string }> {
   const page = await visit(context, url, open);
+  const origin = new URL(url).origin;
   const clicks: Capture[] = [];
   const writes: Request[] = [];
   let wroteBeforeClick = false;
-  function checkWrites() {
-    if (writes.length > 1) throw new RecordingError('Multiple writes observed.');
+  async function checkWrites(values: string[]) {
+    if (writes.length < 2) return;
+    let detail = '';
+    if (writes.length === 2) {
+      const [first, second] = await Promise.all(
+        writes.map(
+          (request) => request.postDataBuffer() && matchWrite(page, request, origin, values, false),
+        ),
+      );
+      if (writes.length === 2 && ((first && second === false) || (second && first === false))) {
+        const index = first ? 0 : 1;
+        detail = ` Both values matched request ${index + 1} of 2 (${writes[index]!.method()}).`;
+      }
+    }
+    throw new RecordingError(
+      'Multiple writes observed.' +
+        detail +
+        ' Check each request before using concurrentEdit() to test the full save.',
+    );
   }
   try {
     await page.exposeBinding('spRecord', ({ frame }, value: Capture) => {
@@ -384,7 +404,7 @@ export async function capture(
     });
     await page.evaluate(listen);
     page.on('request', (r) => {
-      if (isWrite(r, new URL(url).origin)) {
+      if (isWrite(r, origin)) {
         if (!clicks.length) wroteBeforeClick = true;
         writes.push(r);
       }
@@ -416,11 +436,11 @@ export async function capture(
       throw new RecordingError('Use two distinct values and controls.');
     const req = writes[0];
     if (!req) throw new RecordingError('No same-origin HTTP write observed after the click.');
-    checkWrites();
-    const match = await matchWrite(page, req, new URL(url).origin, values, !!reader);
+    await checkWrites(values);
+    const match = await matchWrite(page, req, origin, values, !!reader);
     const result = match && (await accepted(req));
     if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
-    checkWrites();
+    await checkWrites(values);
     if (!match || !result) throw new RecordingError('No unique successful write for these fields.');
     if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
     const { keys, source } = match;
@@ -443,7 +463,7 @@ export async function capture(
       const after = await snapshot(context, url, reader);
       verify(after(keys, source === 'form'), values);
     }
-    checkWrites();
+    await checkWrites(values);
     // The full write URL may carry a token, so keep it out of the saved recording.
     return {
       target: req.url(),

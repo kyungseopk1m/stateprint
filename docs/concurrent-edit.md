@@ -41,6 +41,17 @@ The [runnable example](../examples/playwright/concurrent.spec.mjs) starts its
 own local server and demonstrates both a merge and a lost update. From the
 repository root run `npm run demo:playwright` with Chromium installed.
 
+## When one button sends two requests
+
+The [two PATCH requests example](../examples/playwright/concurrent.spec.mjs)
+saves the city and then the name on every click. Both requests succeed.
+In the stale cases one of them restores the other tab's old value.
+
+Use the same `save` helper for both edits. Click once and wait for the app
+to finish both requests. If either operation fails, throw from the helper.
+A fresh `read` should return both persisted fields, even if you have to read
+two resources. Use a separate check for any other setting that could change.
+
 ## What each case does
 
 The suffix names the edit that **writes first**. Give every test a fresh record

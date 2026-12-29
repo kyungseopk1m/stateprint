@@ -229,6 +229,24 @@ beyond observation can still escape detection.
 If recording stops, check the record before trying again. An early write
 can come from autosave or a background task. If no HTTP write was observed,
 check whether the editor uses a different origin, sends a WebSocket
-message or saves after a delay. Multiple writes can include retries.
-Stateprint cannot tell which request saved the fields in these cases and
-will not replay the edit.
+message or saves after a delay.
+
+## When one click sends multiple writes
+
+A button can save preferences first and profile details second. Even when
+only the second request includes both edited values, the first can overwrite
+a preference changed in another tab.
+
+When the recorder can compare two request bodies during the demonstration
+and only one matches both values, the error gives its position and method.
+Only top-level strings are compared. The recorder does not decode JSON
+embedded in a string. Hidden bodies, redirects and unsupported formats
+can prevent the comparison. Have the driver wait for the entire save so
+a late request doesn't escape observation.
+
+The match only describes the submitted data. The recorder stops without
+replaying either request or writing a regression.
+
+Inspect both operations. For a known multi-step save, use
+[concurrentEdit](concurrent-edit.md#when-one-button-sends-two-requests)
+with a helper that waits for the whole operation.

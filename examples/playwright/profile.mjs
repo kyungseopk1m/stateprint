@@ -14,15 +14,21 @@ function editor(profile, fullWrite, version) {
     <script>
       document.querySelector('button').onclick = async () => {
         const full = ${fullWrite} || location.search === '?full';
+        const split = location.search === '?split';
         const edits = {};
         for (const input of document.querySelectorAll('input')) {
-          if (full || input.value !== input.defaultValue) edits[input.name] = input.value;
+          if (full || split || input.value !== input.defaultValue) edits[input.name] = input.value;
         }
-        const response = await fetch('/profile', {
+        const send = (data) => fetch('/profile', {
           method: full ? 'PUT' : 'PATCH',
           headers: { 'Content-Type': 'application/json', ${version === undefined ? '' : `'If-Match': '"${version}"'`} },
-          body: JSON.stringify(edits),
+          body: JSON.stringify(data),
         });
+        if (split) {
+          const first = await send({ city: edits.city });
+          if (!first.ok) return;
+        }
+        const response = await send(split ? { name: edits.name } : edits);
         await response.json();
         if (response.ok) document.querySelector('p').textContent = 'Profile saved';
       };
@@ -44,7 +50,7 @@ export async function startProfile(outcome = 'save') {
         });
       `);
     }
-    if (req.url === '/' || req.url === '/?full') {
+    if (req.url === '/' || req.url === '/?full' || req.url === '/?split') {
       if (outcome === 'cookie') res.setHeader('Set-Cookie', 'fixture=ready; Path=/');
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end(

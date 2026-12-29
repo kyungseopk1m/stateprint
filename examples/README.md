@@ -51,10 +51,11 @@ pass. The first three reproduce the overwrite and the last one checks the fix.
 3. Stateprint reports `UNEXPECTED_CHANGE` and names `city`. The report omits the field values.
 4. Sending only the edited name leaves Paris intact.
 
-The [concurrent edit example](./playwright/concurrent.spec.mjs) adds eight
-checks. It runs both orders with fresh and stale tabs against two save
-strategies. The complete run should end with `14 passed` including the two
-SQLite tests, or `12 passed` and two skips if SQLite is unavailable.
+The [concurrent edit example](./playwright/concurrent.spec.mjs) adds twelve
+checks. It runs both orders with fresh and stale tabs for a partial PATCH,
+a full PUT and two separate PATCH requests that submit both fields.
+The complete run should end with `18 passed` including the two SQLite tests,
+or `16 passed` and two skips if SQLite is unavailable.
 
 The third test in `save.spec.mjs` catches the expected error and prints it.
 

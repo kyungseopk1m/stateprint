@@ -8,16 +8,18 @@ const save = async (page) => {
   await expect(page.getByRole('status')).toHaveText('Profile saved');
 };
 
-for (const full of [false, true]) {
+for (const mode of ['PATCH', 'PUT', 'two PATCH requests']) {
+  const split = mode === 'two PATCH requests';
+  const path = split ? '/?split' : mode === 'PUT' ? '/?full' : '/';
   for (const scenario of stateprint.editCases) {
-    test(`${full ? 'PUT' : 'PATCH'} ${scenario}`, async ({ context, request }) => {
+    test(`${mode} ${scenario}`, async ({ context, request }) => {
       const app = await startProfile();
       try {
         const result = stateprint.concurrentEdit({
           scenario,
           open: async () => {
             const page = await context.newPage();
-            await page.goto(app.baseURL + (full ? '/?full' : '/'));
+            await page.goto(app.baseURL + path);
             return page;
           },
           inspect: async (page) => ({
@@ -35,7 +37,7 @@ for (const full of [false, true]) {
         });
 
         // This fixture deliberately overwrites a field when a stale form sends both.
-        if (full && scenario.startsWith('stale')) {
+        if (mode !== 'PATCH' && scenario.startsWith('stale')) {
           await expect(result).rejects.toMatchObject({
             code: 'OVERWRITTEN',
             fields: [scenario === 'stale:first' ? 'name' : 'city'],
@@ -43,7 +45,9 @@ for (const full of [false, true]) {
         } else {
           await result;
         }
-        expect(app.writes).toHaveLength(2);
+        if (split) {
+          expect(app.writes.map(Object.keys)).toEqual([['city'], ['name'], ['city'], ['name']]);
+        } else expect(app.writes).toHaveLength(2);
         expect(context.pages()).toHaveLength(0);
       } finally {
         app.close();
