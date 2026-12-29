@@ -53,6 +53,7 @@ type Failure =
   | 'EDITOR_MISMATCH'
   | 'FIRST_SAVE_MISMATCH'
   | 'SECOND_SAVE_MISMATCH'
+  | 'UNSTABLE_RESULT'
   | 'OVERWRITTEN';
 
 export class ConcurrentEditError extends Error {
@@ -61,6 +62,7 @@ export class ConcurrentEditError extends Error {
     readonly scenario: EditCase,
     readonly fields: readonly string[],
     readonly phase: 'baseline' | 'open' | 'recheck' | 'filled' | 'persisted' | 'confirmation',
+    readonly confirmed = false,
   ) {
     super(`${scenario} ${code} (${phase}) ${JSON.stringify(fields)}`);
     this.name = 'ConcurrentEditError';
@@ -181,6 +183,14 @@ export async function concurrentEdit<
       (result) => !result.fields.length,
     );
     if (result.fields.length) {
+      const confirm = index === 1 && confirmAfterMs > 0;
+      if (confirm) {
+        await new Promise((resolve) => setTimeout(resolve, confirmAfterMs));
+        const next = pair(await read(), 'read() during confirmation');
+        const changed = differences(next, result.actual);
+        if (changed.length)
+          throw new ConcurrentEditError('UNSTABLE_RESULT', scenario, changed, 'confirmation');
+      }
       const reverted = result.actual[0] === before[0] && result.actual[1] === b.value;
       const code =
         index === 0 ? 'FIRST_SAVE_MISMATCH' : reverted ? 'OVERWRITTEN' : 'SECOND_SAVE_MISMATCH';
@@ -189,6 +199,7 @@ export async function concurrentEdit<
         scenario,
         result.fields,
         'firstMatchAttempt' in result ? 'confirmation' : 'persisted',
+        confirm,
       );
     }
     return result.attempts;

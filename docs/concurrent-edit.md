@@ -99,6 +99,12 @@ both modes can mean that the setup or a single save is already broken.
   another matching read after a delay. Only persisted reads after writes
   are retried. See [timing](guide.md#timing-and-failures).
 
+With `confirmAfterMs` set above zero, a mismatch after the second save also
+gets one more read after that delay. This applies even if the polling window
+has expired or the mismatch first appeared during confirmation. If the two
+snapshots differ, the check stops with `UNSTABLE_RESULT`. It never repeats a
+save. A recovery after the last read can still look like an overwrite.
+
 ## Check for refreshes during input
 
 A combined save helper can re-fetch data as the user types. The stale check
@@ -124,7 +130,8 @@ check can rule out an update between the last inspection and the request.
 
 A successful check returns the scenario, field order and read attempt counts
 for the two saves. A `ConcurrentEditError` contains a code, scenario, phase and field
-names. It omits field values. Errors from your own helpers and other Playwright
+names. Its `confirmed` flag is true when a second read reproduced the same
+final mismatch. It omits field values. Errors from your own helpers and other Playwright
 output can include values.
 
 | Code | Meaning |
@@ -134,6 +141,7 @@ output can include values.
 | `FIRST_SAVE_MISMATCH` | The first change was missing or affected the other field. The second edit was skipped. |
 | `OVERWRITTEN` | The second value persisted and the earlier field returned to its original value. |
 | `SECOND_SAVE_MISMATCH` | The final record differed in another way. |
+| `UNSTABLE_RESULT` | The fields listed changed between a final mismatch and its confirmation. |
 
 Use `phase` to distinguish a bad initial value (`baseline`), a newly opened
 form (`open`), a refreshed second tab (`recheck`), a change during input

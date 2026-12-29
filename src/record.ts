@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Request } from 'playwright';
 import { loadStoredRecord } from './stored.js';
-import { concurrentEdit, type EditCase } from './concurrent.js';
+import { concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
@@ -586,7 +586,7 @@ export async function replay(
     }
     return state;
   }
-  const readOnce = async () => {
+  const read = async () => {
     checkWrites();
     const p = await load();
     try {
@@ -598,18 +598,6 @@ export async function replay(
       await p.close();
       checkWrites();
     }
-  };
-  const confirmAfterMs = 250;
-  let staleSave = false;
-  const read = async () => {
-    const state = await readOnce();
-    if (staleSave && (state.a !== a.before || state.b !== b.before)) {
-      await new Promise((resolve) => setTimeout(resolve, confirmAfterMs));
-      const next = await readOnce();
-      if (state.a !== next.a || state.b !== next.b)
-        throw new RecordingError('The result changed during confirmation.');
-    }
-    return state;
   };
   async function save(
     p: Page,
@@ -653,7 +641,6 @@ export async function replay(
     checkWrites();
     if (typeof result === 'number') throw new WriteConflict(result, phase);
     if (!result) throw new RecordingError('Write failed.');
-    staleSave = phase === 'second-save' && scenario.startsWith('stale:');
   }
   // Reuse only a disposable record in one of the four known states.
   const p = await load();
@@ -688,13 +675,19 @@ export async function replay(
   });
   const result = await concurrentEdit({
     scenario,
-    confirmAfterMs,
+    confirmAfterMs: 250,
     open: load,
     inspect,
     read,
     first: change('a', a),
     second: change('b', b),
     close: (page) => page.close(),
-  }).finally(checkWrites);
+  })
+    .catch((error) => {
+      if (error instanceof ConcurrentEditError && error.code === 'UNSTABLE_RESULT')
+        throw new RecordingError('The result changed during confirmation.');
+      throw error;
+    })
+    .finally(checkWrites);
   return { ...result, ...(retriedAfter && { retriedAfter }) };
 }

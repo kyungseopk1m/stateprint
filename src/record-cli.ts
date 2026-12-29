@@ -204,7 +204,12 @@ export async function record(args: string[]) {
           );
           results.push({ scenario, outcome: 'preserved', retriedAfter });
         } catch (e) {
-          if (!(e instanceof ConcurrentEditError && e.code === 'OVERWRITTEN' && mode === 'stale'))
+          if (
+            !(e instanceof ConcurrentEditError) ||
+            e.code !== 'OVERWRITTEN' ||
+            e.confirmed !== true ||
+            mode !== 'stale'
+          )
             throw e;
           results.push({ scenario, outcome: 'overwritten' });
           lost.push(scenario);

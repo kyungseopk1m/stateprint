@@ -57,7 +57,12 @@ skipped, so prepare any dependent setup first.
    first save. Verify the second editor still has the earlier values. Check
    the saved result with the same reader. Repeat in reverse order.
 4. Keep a regression only when the first change reverts to its original value
-   and the second change is present. With `--write`, each affected pair gets
+   and the second change is present. The probe waits 150 ms and reads
+   again to confirm the mismatch. A changed result is inconclusive
+   (`UNSTABLE_RESULT`) and produces no regression for that order. If both
+   edits initially survive and the next read shows a loss, a third read
+   must confirm it.
+   With `--write`, each affected pair gets
    one sibling file such as `tests/profile.1-2.stateprint.spec.ts`. Existing
    files are never replaced. A later interrupted run can leave earlier results.
 
@@ -415,15 +420,21 @@ are source line numbers. Within each pair, `first: 0` means the earlier input
 was saved first and `first: 1` means the later one was saved first. Check
 `orders` and `issues` for partial results. A loss in the serial control also
 needs investigation, but it cannot establish a stale-only regression.
+If `issues[].reason` is `UNCONFIRMED_OVERWRITE`, the local library reported
+a loss without confirming it. Check that the CLI and the test project's
+Stateprint dependency use the same build.
+
 When discovery or setup fails, run the original directly with Playwright to
 see its full diagnostics. If a runner is interrupted or times out, the
 `interrupted` report includes previously completed pairs and their files.
 Check fixture cleanup manually after an interruption.
 
 Review the generated code before adding it to your suite. Run the new file
-with Playwright and confirm the failure is `OVERWRITTEN (persisted)`. The
-spec uses the local Stateprint library. If your fixture resets only once per
-suite, run each order separately or fix the fixture before keeping the spec.
+with Playwright and look for `OVERWRITTEN (persisted)` or
+`OVERWRITTEN (confirmation)`. The latter means the loss appeared after an
+initial match. Both require two matching observations of the loss during
+exploration. If your fixture resets only once per suite, run each order
+separately or fix the fixture before keeping the spec.
 Verify the stored values through your API or database and check the product's
 conflict policy. Whole-form replacement may be intentional.
 
@@ -443,7 +454,8 @@ conflict policy. Whole-form replacement may be intentional.
   yield `NEEDS_READY`. An editor can also show partial defaults while loading.
   Use `--reopen "Edit profile"` only for a button that safely opens the form.
 - Fresh tabs observe the UI, including caches and session state. The check
-  polls after writes for up to 2.5 seconds and confirms a matching result
-  after 150 ms. It cannot prove database durability or simulate separate users.
+  polls after writes for up to 2.5 seconds. It waits another 150 ms before
+  confirming a match or rechecking a final mismatch. Changes after the
+  last read can go unnoticed. The check cannot simulate separate users.
   For more complex page objects, rich text, autosave, or more complex reads,
   use [concurrentEdit](concurrent-edit.md) directly.

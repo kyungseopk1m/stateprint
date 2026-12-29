@@ -164,13 +164,31 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
       let server;
       test.beforeEach(async () => { server = await startProfile(); });
       test.afterEach(async () => { server.close(); });
+      let delayed, firstRead = true;
       async function getProfile(request, url) {
         if ('${name}' === 'unavailable') throw new Error('private endpoint details');
         const response = await request.get(url + '/profile');
         expect(response.ok()).toBe(true);
-        return { id: 'same', data: await response.json() };
+        const data = await response.json();
+        if ('${name}' === 'lost' && server.writes.length === 2 && firstRead) {
+          firstRead = false;
+          return { id: 'same', data: { ...data, name: 'Sam' } };
+        }
+        if (delayed) {
+          expect(data).toEqual({ name: 'Sam', city: 'Oslo' });
+          const snapshot = delayed;
+          delayed = undefined;
+          await new Promise(resolve => setTimeout(resolve, 2600));
+          return { id: 'same', data: snapshot };
+        }
+        return { id: 'same', data };
       }
       async function saveProfile(page) {
+        if ('${name}' === 'transient' && server.writes.length === 1) {
+          const name = await page.getByLabel('Name').inputValue();
+          const city = await page.getByLabel('City').inputValue();
+          if (name === 'Lee' || city === 'London') delayed = { name, city };
+        }
         await page.getByRole('button',{name:'Save'}).click();
         await expect(page.getByRole('status')).toHaveText('Profile saved');
       }
@@ -248,6 +266,12 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
     missing.issues.map((i) => i.reason),
     ['READ_FIELD_MISMATCH', 'READ_FIELD_MISMATCH'],
   );
+  const transient = check('transient', '', args, 2);
+  assert.deepEqual(
+    transient.issues.map((i) => i.reason),
+    ['UNSTABLE_RESULT', 'UNSTABLE_RESULT'],
+  );
+  assert.ok(transient.results[0].orders.every((o) => o.stale === 'inconclusive'));
   const lost = check('lost', '?full', ['--infer-read'], 3);
   assert.deepEqual(
     readdirSync(cwd)
@@ -259,7 +283,9 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   assert.equal(again.status, 1);
   const failures = JSON.parse(again.stdout).suites[0].specs;
   assert.equal(failures.length, 2);
-  for (const spec of failures) assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
+  const phases = failures.map((spec) => spec.tests[0].results[0].error.message);
+  assert.ok(phases.some((message) => message.includes('OVERWRITTEN (persisted)')));
+  assert.ok(phases.some((message) => message.includes('OVERWRITTEN (confirmation)')));
   // A separate package boundary prevents Node from resolving the checkout itself.
   writeFileSync(join(cwd, 'package.json'), '{"name":"older-consumer","private":true}');
   const local = join(cwd, 'node_modules', 'stateprint');
@@ -270,4 +296,26 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
     old.issues.map((i) => i.reason),
     ['MISSING_STATEPRINT', 'MISSING_STATEPRINT'],
   );
+
+  writeFileSync(
+    join(local, 'index.js'),
+    `class ConcurrentEditError extends Error {}
+    exports.ConcurrentEditError = ConcurrentEditError;
+    exports.stateprint = {
+      concurrentEdit({ scenario, first, second }) {
+        if (scenario.startsWith('serial:')) return;
+        const field = scenario.endsWith(':first') ? first.field : second.field;
+        throw Object.assign(new ConcurrentEditError(), {
+          code: 'OVERWRITTEN', fields: [field], phase: 'persisted',
+        });
+      },
+    };`,
+  );
+  const legacy = check('legacy', '', [], 2);
+  assert.deepEqual(
+    legacy.issues.map((i) => i.reason),
+    ['UNCONFIRMED_OVERWRITE', 'UNCONFIRMED_OVERWRITE'],
+  );
+  assert.equal(legacy.results[0].file, undefined);
+  assert.ok(!readdirSync(cwd).some((file) => file.startsWith('legacy.1-2.stateprint.')));
 });

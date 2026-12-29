@@ -9,7 +9,7 @@ export interface CheckOptions {
   timeoutMs?: number;
   /** Retry delay in milliseconds. Must fit before the deadline. Defaults to 100. */
   intervalMs?: number;
-  /** Wait this long after the first match, then require a second match. Off by default. */
+  /** Delay before confirming a match. concurrentEdit also rechecks final mismatches. Off by default. */
   confirmAfterMs?: number;
 }
 

@@ -69,12 +69,14 @@ test('each case checks the initial, intermediate and final state in order', asyn
 
 test('replacing the record loses the earlier field only on stale saves', async () => {
   for (const scenario of stateprint.editCases) {
-    const { check } = fixture(scenario, true);
+    const { check, events } = fixture(scenario, true);
     if (scenario.startsWith('serial')) await run(check);
     else
       await assert.rejects(run(check), (error) => {
         assert.ok(error instanceof ConcurrentEditError);
         assert.equal(error.code, 'OVERWRITTEN');
+        assert.equal(error.confirmed, false);
+        assert.equal(events.filter((e) => e === 'read').length, 3);
         assert.deepEqual(error.fields, [scenario.endsWith('first') ? 'text' : 'active']);
         assert.doesNotMatch(error.message + JSON.stringify(error), /private/);
         return true;
@@ -210,4 +212,67 @@ test('malformed snapshots identify the source and field without showing values',
   await assert.rejects(run({ ...check, read: () => (++reads === 3 ? {} : row) }), {
     message: 'read() after save 2 is missing field "text".',
   });
+});
+
+for (const scenario of stateprint.editCases) {
+  test('requires the same loss on a fresh read in ' + scenario, async () => {
+    const { check, row, events } = fixture(scenario);
+    const first = scenario.endsWith(':first') ? 'text' : 'active';
+    const previous = row[first];
+    let reads = 0;
+    await assert.rejects(
+      run({
+        ...check,
+        confirmAfterMs: 1,
+        read: () => (++reads === 4 ? { ...row, [first]: previous } : row),
+      }),
+      { code: 'UNSTABLE_RESULT', phase: 'confirmation', fields: [first] },
+    );
+    assert.equal(reads, 5);
+    assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
+    assert.deepEqual(events.slice(-2), ['close1', 'close0']);
+  });
+}
+
+test('rechecks a loss first seen after both changes appeared to persist', async () => {
+  for (const recovers of [true, false]) {
+    const { check, row } = fixture('stale:first');
+    let reads = 0;
+    await assert.rejects(
+      run({
+        ...check,
+        confirmAfterMs: 1,
+        read() {
+          reads++;
+          if (reads === 5 || (reads === 6 && !recovers)) return { ...row, text: 'private-old' };
+          return row;
+        },
+      }),
+      {
+        code: recovers ? 'UNSTABLE_RESULT' : 'OVERWRITTEN',
+        phase: 'confirmation',
+        confirmed: !recovers,
+      },
+    );
+    assert.equal(reads, 6);
+  }
+});
+
+test('propagates a failed loss confirmation without repeating either save', async () => {
+  const { check, row, events } = fixture('stale:first', true);
+  let reads = 0;
+  const error = new Error('read failed');
+  await assert.rejects(
+    run({
+      ...check,
+      confirmAfterMs: 1,
+      read() {
+        if (++reads === 5) throw error;
+        return row;
+      },
+    }),
+    (e) => e === error,
+  );
+  assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
+  assert.deepEqual(events.slice(-2), ['close1', 'close0']);
 });

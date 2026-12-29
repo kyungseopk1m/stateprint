@@ -935,8 +935,8 @@ function exploreBody(plan: Pair, probe: Probe, ready: boolean, reader?: ReadHelp
           ? ` catch (error) {
         const { ConcurrentEditError } = await import('stateprint');
         if (typeof ConcurrentEditError !== 'function' || !(error instanceof ConcurrentEditError) ||
-            error.code !== 'OVERWRITTEN' ||
-            error.phase !== 'persisted' || error.fields[0] !== (spFirst ? 'field2' : 'field1')) throw error;
+            error.code !== 'OVERWRITTEN' || error.fields[0] !== (spFirst ? 'field2' : 'field1')) throw error;
+        if (error.confirmed !== true) throw new Error('UNCONFIRMED_OVERWRITE');
         ${marker('overwritten')}
       }`
           : ''
