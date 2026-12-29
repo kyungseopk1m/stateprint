@@ -353,12 +353,26 @@ function verify(values: string[], visible: string[]) {
     throw new RecordingError('Editor and stored values disagree.');
 }
 
-async function accepted(request: Request): Promise<boolean | 409 | 412> {
+async function accepted(request: Request, reader?: Reader): Promise<boolean | 409 | 412> {
   const response = await responseFor(request);
   if (!response) return false;
   const status = response.status();
   if (status === 409 || status === 412) return status;
   if (response.ok()) return true;
+  if (status === 301) {
+    const next = request.redirectedTo();
+    if (
+      request.method() !== 'POST' ||
+      !request.isNavigationRequest() ||
+      next?.method() !== 'GET' ||
+      new URL(next.url()).origin !== new URL(request.url()).origin ||
+      !(await responseFor(next))?.ok()
+    )
+      return false;
+    if (!reader)
+      throw new RecordingError('Use a read helper to verify a form saved with HTTP 301.');
+    return true;
+  }
   const location = response.headers().location;
   return (
     [302, 303].includes(response.status()) &&
@@ -438,7 +452,7 @@ export async function capture(
     if (!req) throw new RecordingError('No same-origin HTTP write observed after the click.');
     await checkWrites(values);
     const match = await matchWrite(page, req, origin, values, !!reader);
-    const result = match && (await accepted(req));
+    const result = match && (await accepted(req, reader));
     if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
     await checkWrites(values);
     if (!match || !result) throw new RecordingError('No unique successful write for these fields.');
@@ -572,7 +586,7 @@ export async function replay(
     }
     return state;
   }
-  const read = async () => {
+  const readOnce = async () => {
     checkWrites();
     const p = await load();
     try {
@@ -584,6 +598,18 @@ export async function replay(
       await p.close();
       checkWrites();
     }
+  };
+  const confirmAfterMs = 250;
+  let staleSave = false;
+  const read = async () => {
+    const state = await readOnce();
+    if (staleSave && (state.a !== a.before || state.b !== b.before)) {
+      await new Promise((resolve) => setTimeout(resolve, confirmAfterMs));
+      const next = await readOnce();
+      if (state.a !== next.a || state.b !== next.b)
+        throw new RecordingError('The result changed during confirmation.');
+    }
+    return state;
   };
   async function save(
     p: Page,
@@ -605,7 +631,7 @@ export async function replay(
       !(await matchWrite(p, write, origin, values, r.matchedBy === 'response', keys))
     )
       throw new RecordingError('Write failed.');
-    const result = await accepted(write);
+    const result = await accepted(write, reader);
     await new Promise((resolve) => setTimeout(resolve, 350));
     const [retry] = pending;
     if (
@@ -627,6 +653,7 @@ export async function replay(
     checkWrites();
     if (typeof result === 'number') throw new WriteConflict(result, phase);
     if (!result) throw new RecordingError('Write failed.');
+    staleSave = phase === 'second-save' && scenario.startsWith('stale:');
   }
   // Reuse only a disposable record in one of the four known states.
   const p = await load();
@@ -661,7 +688,7 @@ export async function replay(
   });
   const result = await concurrentEdit({
     scenario,
-    confirmAfterMs: 250,
+    confirmAfterMs,
     open: load,
     inspect,
     read,

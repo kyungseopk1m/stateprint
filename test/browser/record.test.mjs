@@ -450,6 +450,24 @@ async function recordWith(t, mode, helpers, { plainJs = false, options = [] } = 
   };
 }
 
+test('does not generate a regression from a single stale snapshot', async (t) => {
+  const driver = `let writes = 0;
+let reads = 0;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PUT') writes++; });
+  if (writes === 6 && ++reads === 2) {
+    await page.getByLabel('Name').evaluate(input => { input.value = 'Lee'; });
+  }
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'full', driver);
+  assert.equal(code, 2);
+  assert.equal(result.status, 'inconclusive');
+  assert.equal(result.stage, 'stale:first');
+  assert.equal(result.reason, 'The result changed during confirmation.');
+  assert.equal(server.writes.length, 6);
+  assert.ok(!existsSync(spec));
+});
+
 for (const retryStatus of [200, 503]) {
   test('reports a conflict retry with HTTP ' + retryStatus, async (t) => {
     const driver =

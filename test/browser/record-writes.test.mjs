@@ -5,11 +5,19 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { capture, replay } from '../../dist/record.js';
 
-async function editor(t, mode, { conflictAt, fixedResponse, revertTitle } = {}) {
+async function editor(
+  t,
+  mode,
+  { conflictAt, fixedResponse, revertTitle, afterSave, redirect = 303, landing = '/' } = {},
+) {
   let row = { title: 'Draft', notes: 'One\nTwo' };
   let writes = 0;
+  let readsAfterSave = 0;
   const server = createServer(async (req, res) => {
     if (req.method === 'GET') {
+      if (req.url === '/failed') return res.writeHead(500).end();
+      if (req.url === '/again') return res.writeHead(302, { Location: '/' }).end();
+      if (afterSave && writes === 3 && req.url === '/') row = afterSave(++readsAfterSave, row);
       res.setHeader('Content-Type', 'text/html');
       return res.end(`<form method="post" enctype="${mode}">
         <input data-testid="heading" data-name="acc-title" name="title" value="${row.title}">
@@ -30,7 +38,8 @@ async function editor(t, mode, { conflictAt, fixedResponse, revertTitle } = {}) 
     }
     const fields = await body.formData();
     row = { title: fields.get('title'), notes: fields.get('notes') };
-    res.writeHead(303, { Location: '/' });
+    const location = typeof landing === 'function' ? landing(attempt) : landing;
+    res.writeHead(redirect, { Location: location });
     res.end();
   });
   server.listen(0, '127.0.0.1');
@@ -58,6 +67,88 @@ for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded'])
     assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
   });
 }
+
+test('checks a same-origin permanent form redirect against independent storage', async (t) => {
+  const { context, url, edit, read } = await editor(t, 'application/x-www-form-urlencoded', {
+    redirect: 301,
+  });
+  const { recording } = await capture(context, url, edit, undefined, read);
+  assert.equal(recording.requiresReader, true);
+  await replay(context, recording, 'serial:first', undefined, read);
+  await assert.rejects(replay(context, recording, 'stale:first', undefined, read), /OVERWRITTEN/);
+});
+
+test('does not accept a permanent redirect without independent storage', async (t) => {
+  const { context, url, edit } = await editor(t, 'application/x-www-form-urlencoded', {
+    redirect: 301,
+  });
+  await assert.rejects(capture(context, url, edit), /read helper/);
+});
+
+for (const landing of ['/failed', '/again']) {
+  test('requires a direct success after a permanent redirect to ' + landing, async (t) => {
+    const { context, url, edit, read, writes } = await editor(
+      t,
+      'application/x-www-form-urlencoded',
+      {
+        redirect: 301,
+        landing,
+      },
+    );
+    await assert.rejects(capture(context, url, edit, undefined, read), /unique successful/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('rejects a successful permanent redirect to a different origin', async (t) => {
+  const other = createServer((req, res) => res.end('Saved'));
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const { context, url, edit, read, writes } = await editor(
+    t,
+    'application/x-www-form-urlencoded',
+    {
+      redirect: 301,
+      landing: 'http://127.0.0.1:' + other.address().port + '/',
+    },
+  );
+  await assert.rejects(capture(context, url, edit, undefined, read), /unique successful/);
+  assert.equal(writes(), 1);
+});
+
+test('rejects a failed permanent redirect during the second stale save', async (t) => {
+  const { context, url, edit, read, writes } = await editor(
+    t,
+    'application/x-www-form-urlencoded',
+    {
+      redirect: 301,
+      landing: (attempt) => (attempt === 3 ? '/failed' : '/'),
+    },
+  );
+  const { recording } = await capture(context, url, edit, undefined, read);
+  await assert.rejects(replay(context, recording, 'stale:first', undefined, read), /Write failed/);
+  assert.equal(writes(), 3);
+});
+
+test('rejects a permanent redirect after a background POST', async (t) => {
+  const { context, url, edit, read, writes } = await editor(
+    t,
+    'application/x-www-form-urlencoded',
+    {
+      redirect: 301,
+    },
+  );
+  const background = (page) =>
+    page.locator('form').evaluate((form) => {
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        fetch('/', { method: 'POST', body: new URLSearchParams(new FormData(form)) });
+      };
+    });
+  await assert.rejects(capture(context, url, edit, background, read), /unique successful/);
+  assert.equal(writes(), 1);
+});
 
 test('rejects duplicate multipart keys and file uploads', async (t) => {
   for (const extra of [
@@ -104,6 +195,39 @@ test('requires independent storage checks when matching a streamed save response
   assert.equal(writes(), 1);
   await replay(context, recording, 'serial:first', streamed, read);
   await assert.rejects(replay(context, recording, 'stale:first', streamed, read), /OVERWRITTEN/);
+});
+
+for (const scenario of ['stale:first', 'stale:second']) {
+  test('stops when a suspected overwrite disappears on the next read: ' + scenario, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'json', {
+      afterSave: (count, row) => (count === 1 ? row : { title: 'Draft', notes: 'One\nTwo' }),
+    });
+    const { recording } = await capture(context, url, edit, streamed, read);
+    await assert.rejects(
+      replay(context, recording, scenario, streamed, read),
+      /changed during confirmation/,
+    );
+    assert.deepEqual(read(), { title: 'Draft', notes: 'One\nTwo' });
+    assert.equal(writes(), 3);
+  });
+}
+
+test('confirms a delayed loss with a third read and no extra writes', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'json', {
+    afterSave: (count) => ({ title: count === 1 ? 'Draft' : 'Final', notes: 'One\nTwo' }),
+  });
+  const { recording } = await capture(context, url, edit, streamed, read);
+  const titles = [];
+  const reader = () => {
+    if (writes() === 3) titles.push(read().title);
+    return read();
+  };
+  await assert.rejects(replay(context, recording, 'stale:first', streamed, reader), {
+    code: 'OVERWRITTEN',
+    phase: 'confirmation',
+  });
+  assert.deepEqual(titles, ['Draft', 'Final', 'Final']);
+  assert.equal(writes(), 3);
 });
 
 test('does not trust a streamed save response alone', async (t) => {

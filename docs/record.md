@@ -124,7 +124,12 @@ invalidate the comparison.
 
 - Exit 0 means both orders preserved both edits.
 - Exit 3 means a stale save reverted the first change after its control
-  passed. Only those directions go into the optional regression.
+  passed. Whenever a change appears to be missing, the recorder waits
+  250 ms and reopens the editor to confirm the loss. If both edits appear
+  to survive at first and one disappears on the next check, this takes
+  a third read. A change during loss confirmation makes the result
+  inconclusive. Only confirmed directions go into the optional regression.
+  A recovery after the final check can still look like an overwrite.
 - Exit 2 stops the comparison. With `--json`, a single matching write
   rejected with HTTP 409 or 412 returns `status: "conflict"`, `httpStatus`
   and the current `stage`. The `phase` identifies the rejected write as
@@ -216,7 +221,10 @@ POST, PUT or PATCH with top-level JSON strings, URL-encoded fields or a
 multipart form without file uploads. For these forms, CRLF in submitted
 and stored values compares equal to LF in the editor. Stateprint accepts
 a successful response or a same-origin 302 or 303 followed by the
-fresh editor check. Nested data, transformed values, autosaves, additional
+fresh editor check. For an HTTP 301 after a form POST, provide a
+[read helper](#cross-check-a-saved-record). The browser must navigate
+directly to a successful same-origin GET. A redirect alone cannot confirm
+that the values were saved. Nested data, transformed values, autosaves, additional
 controls and dynamic selectors can prevent a match. Except for the verified
 conflict retry, additional same-origin writes on the demonstration tab or
 any replay tab stop the check.
