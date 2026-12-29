@@ -18,6 +18,8 @@ type Recording = Capture<Field> & {
 };
 type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
+type RecordedState = 'original' | 'demonstrated';
+export type RecordedPair = readonly [RecordedState, RecordedState];
 
 export function localUrl(input: string) {
   const u = new URL(input);
@@ -499,6 +501,10 @@ export async function capture(
   }
 }
 
+function recordedState(field: Field, value: string | undefined) {
+  return value === field.before ? 'original' : value === field.after ? 'demonstrated' : 'changed';
+}
+
 /** Read which of the recorded values each field holds. Never saves. */
 export async function leftover(
   context: BrowserContext,
@@ -520,9 +526,7 @@ export async function leftover(
   } finally {
     await page.close();
   }
-  return r.fields.map((f, i) =>
-    values[i] === f.before ? 'original' : values[i] === f.after ? 'demonstrated' : 'changed',
-  );
+  return r.fields.map((field, i) => recordedState(field, values[i]));
 }
 
 async function sameEditRetry(write: Request, retry: Request, key: string, value: string) {
@@ -551,6 +555,7 @@ export async function replay(
   scenario: EditCase,
   open?: Opener,
   reader?: Reader,
+  expectedStart?: RecordedPair,
 ) {
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
@@ -647,8 +652,12 @@ export async function replay(
   const p = await load();
   try {
     const state = await checked(p);
-    if (![a.before, a.after].includes(state.a) || ![b.before, b.after].includes(state.b))
+    const first = recordedState(a, state.a);
+    const second = recordedState(b, state.b);
+    if (first === 'changed' || second === 'changed')
       throw new RecordingError('Unexpected starting values.');
+    if (expectedStart !== undefined && (expectedStart[0] !== first || expectedStart[1] !== second))
+      throw new RecordingError('The record changed before the next scenario.');
     const changed: [Field, string][] = [];
     for (const [key, f] of [
       ['a', a],
@@ -707,5 +716,8 @@ export async function replay(
       throw error;
     })
     .finally(checkWrites);
+  const current = await read();
+  if (current.a !== a.before || current.b !== b.before)
+    throw new RecordingError('The result changed after closing the editors.');
   return { ...result, ...(retriedAfter && { retriedAfter }) };
 }

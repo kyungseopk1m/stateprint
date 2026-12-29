@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
@@ -375,26 +375,32 @@ export async function open(page) {
   });
 }
 
-test('checks stored values again after closing the editors', async (t) => {
-  const driver = `let writes = 0;
+for (const [mode, method, key, value, left] of [
+  ['patch', 'PATCH', 'city', 'York', 'demonstrated'],
+  ['full', 'PUT', 'name', 'Lee', 'original'],
+]) {
+  test('checks storage after closing both editors before the next reset: ' + mode, async (t) => {
+    const driver = `let writes = 0;
 let closed = false;
 export async function open(page) {
-  page.on('request', request => { if (request.method() === 'PUT') writes++; });
+  page.on('request', request => { if (request.method() === '${method}') writes++; });
   closed = writes === 6 && page.context().pages().length === 1;
 }
 export async function read(request, url) {
   const profile = await (await request.get(new URL('/profile', url).href)).json();
-  return closed ? { ...profile, name: 'Lee' } : profile;
+  return closed ? { ...profile, ${key}: '${value}' } : profile;
 }`;
-  const { code, result, spec, server } = await recordWith(t, 'full', driver);
-  assert.equal(code, 2, JSON.stringify(result));
-  assert.equal(result.status, 'inconclusive');
-  assert.equal(result.stage, 'stale:first');
-  assert.equal(result.reason, 'Editor and stored values disagree.');
-  assert.equal(result.readSource, 'helper');
-  assert.equal(server.writes.length, 6);
-  assert.ok(!existsSync(spec));
-});
+    const { code, result, spec, server } = await recordWith(t, mode, driver);
+    assert.equal(code, 2, JSON.stringify(result));
+    assert.equal(result.status, 'inconclusive');
+    assert.equal(result.stage, 'stale:first');
+    assert.equal(result.reason, 'Editor and stored values disagree.');
+    assert.equal(result.readSource, 'helper');
+    assert.deepEqual(result.left, ['original', left]);
+    assert.equal(server.writes.length, 6);
+    assert.ok(!existsSync(spec));
+  });
+}
 
 for (const retryStatus of [200, 503]) {
   test('reports a conflict retry with HTTP ' + retryStatus, async (t) => {
@@ -491,6 +497,27 @@ export async function open(page) {
     assert.equal(code, 2);
     assert.equal(result.stage, mode === 'stale retry' ? 'stale:first' : 'serial:first');
     assert.equal(server.writes.length, mode === 'stale retry' ? 6 : mode === 'conflict' ? 3 : 4);
+    assert.ok(!existsSync(spec));
+  });
+}
+
+for (const mode of ['patch', 'full']) {
+  test('leaves a known value changed between scenarios untouched: ' + mode, async (t) => {
+    const driver = `let writes = 0;
+let closed = 0;
+export async function open(page) {
+  page.on('request', r => { if (['PATCH', 'PUT'].includes(r.method())) writes++; });
+  if (writes !== 6 || page.context().pages().length !== 1 || ++closed !== 2) return;
+  const name = '${mode === 'patch' ? 'Ada' : 'Lee'}';
+  await page.request.patch(new URL('/profile', page.url()).href, { data: { name } });
+  await page.reload();
+}`;
+    const { code, result, spec, server } = await recordWith(t, mode, driver + read);
+    assert.equal(code, 2, JSON.stringify(result));
+    assert.equal(result.stage, 'serial:second');
+    assert.equal(result.reason, 'The record changed before the next scenario.');
+    assert.deepEqual(result.left, [mode === 'patch' ? 'demonstrated' : 'original', 'original']);
+    assert.equal(server.writes.length, 7);
     assert.ok(!existsSync(spec));
   });
 }
@@ -683,36 +710,72 @@ for (const source of ['editor', 'open', 'cookie'])
     },
   );
 
-test(
-  'keeps an interrupt during the final read',
-  { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
-  async (t) => {
-    const server = await startProfile('full');
-    const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
-    t.after(() => {
-      server.close();
-      rmSync(cwd, { recursive: true, force: true });
-    });
-    writeFileSync(
-      join(cwd, 'driver.mjs'),
-      `import { existsSync } from 'node:fs';
+describe('checks the final read before writing a regression', { concurrency: 2 }, () => {
+  for (const mode of ['patch', 'full', 'failed read', 'interrupt']) {
+    test(mode, async (t) => {
+      const reader = mode === 'patch' || mode === 'failed read'
+        ? `export async function read(request, url) {
+  const profile = await (await request.get(new URL('/profile', url).href)).json();
+  if (closed !== 2) return profile;
+  if ('${mode}' === 'failed read') throw new Error('failed read');
+  return { ...profile, city: 'York' };
+}`
+        : '';
+      const driver = `let writes = 0;
+let closed = 0;
 export async function open(page) {
-  if (!existsSync('lost.spec.ts')) return;
-  process.kill(process.pid, 'SIGINT');
-  await page.waitForTimeout(5000);
+  page.on('request', r => { if (['PUT', 'PATCH'].includes(r.method())) writes++; });
+  if (writes !== 12 || page.context().pages().length !== 1 || ++closed !== 2) return;
+  if ('${mode}' === 'interrupt') {
+    const done = page.waitForEvent('close');
+    process.emit('SIGINT', 'SIGINT');
+    return done;
+  }
+  if ('${mode}' === 'full')
+    await page.getByLabel('City').evaluate(input => { input.value = 'London'; });
 }
-` + edit,
-    );
-    const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts'];
-    const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
-    assert.equal(r.code, 130, r.stderr + r.stdout);
-    const report = JSON.parse(r.stdout);
-    assert.equal(report.status, 'interrupted');
-    assert.equal(report.results.length, 4);
-    assert.equal(report.written, true);
-    assert.equal(report.left, null);
-  },
-);
+${reader}`;
+      const patch = mode === 'patch';
+      const { code, result, spec, server } = await recordWith(t, patch ? 'patch' : 'full', driver);
+      assert.equal(code, mode === 'interrupt' ? 130 : 2, JSON.stringify(result));
+      assert.equal(result.status, mode === 'interrupt' ? 'interrupted' : 'inconclusive');
+      assert.equal(result.stage, 'verify');
+      if (reader) assert.equal(result.readSource, 'helper');
+      if (mode === 'failed read') assert.equal(result.reason, 'Could not verify the final state.');
+      if (mode !== 'interrupt') {
+        assert.deepEqual(
+          result.results.map((r) => r.scenario),
+          ['serial:first', 'stale:first', 'serial:second'],
+        );
+        assert.equal(result.results[1].outcome, patch ? 'preserved' : 'overwritten');
+      }
+      if (mode === 'full' || patch) {
+        assert.equal(result.reason, 'The result changed on the final read.');
+        assert.deepEqual(result.left, ['original', patch ? 'demonstrated' : 'original']);
+      } else assert.equal(result.left, null);
+      assert.equal(server.writes.length, 12);
+      assert.ok(!existsSync(spec));
+    });
+  }
+});
+
+test('keeps an interrupt during the final read after a conflict', async (t) => {
+  const driver = `let writes = 0;
+export async function open(page) {
+  page.on('request', r => { if (r.method() === 'PATCH') writes++; });
+  if (writes !== 6 || page.context().pages().length !== 1) return;
+  const done = page.waitForEvent('close');
+  process.emit('SIGINT', 'SIGINT');
+  await done;
+}`;
+  const { code, result, spec, server } = await recordWith(t, 'conflict', driver);
+  assert.equal(code, 130, JSON.stringify(result));
+  assert.equal(result.status, 'interrupted');
+  assert.equal(result.stage, 'stale:first');
+  assert.equal(result.left, null);
+  assert.equal(server.writes.length, 6);
+  assert.ok(!existsSync(spec));
+});
 
 test('keeps an interrupt while closing the last writer', async (t) => {
   const { code, result, server, spec } = await recordWith(

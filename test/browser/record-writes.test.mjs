@@ -212,6 +212,22 @@ for (const scenario of ['stale:first', 'stale:second']) {
   });
 }
 
+for (const scenario of ['serial:first', 'stale:second']) {
+  test('rejects a loss first visible after the editors close: ' + scenario, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'json', {
+      afterSave: (count) => {
+        if (count <= 2) return { title: 'Draft', notes: 'One\nTwo' };
+        return scenario === 'serial:first'
+          ? { title: 'Final', notes: 'One\nTwo' }
+          : { title: 'Draft', notes: 'Three\nFour' };
+      },
+    });
+    const { recording } = await capture(context, url, edit, streamed, read);
+    await assert.rejects(replay(context, recording, scenario, streamed, read), /changed after closing/);
+    assert.equal(writes(), 3);
+  });
+}
+
 test('rechecks a delayed loss after closing the editors without extra writes', async (t) => {
   const { context, url, edit, read, writes } = await editor(t, 'json', {
     afterSave: (count) => ({ title: count === 1 ? 'Draft' : 'Final', notes: 'One\nTwo' }),

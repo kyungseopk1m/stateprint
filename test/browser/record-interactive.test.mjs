@@ -77,8 +77,7 @@ for (const [answer, code, writes, other, helpers] of [
   ['n\n', 2, 1, null, 'open'],
   ['\x03', 130, 1, null, 'read'],
   ['\x03', 130, 0, null, 'read'],
-  // Another client undoes one field while the prompt waits: 1 + 1 + 12.
-  ['y\n', 3, 14, 'Lee'],
+  ['y\n', 2, 2, 'Lee'],
   ['y\n', 2, 2, 'Zoe'],
   ['n\n', 2, 1],
   ['\n', 2, 1],
@@ -196,8 +195,10 @@ export async function open(page) {
             ? {
                 status: 'inconclusive',
                 stage: 'serial:first',
-                reason: 'Unexpected starting values.',
-                left: ['changed', 'demonstrated'],
+                reason: other === 'Lee'
+                  ? 'The record changed before the next scenario.'
+                  : 'Unexpected starting values.',
+                left: [other === 'Lee' ? 'original' : 'changed', 'demonstrated'],
               }
             : {
                 status: code === 130 ? 'interrupted' : 'cancelled',

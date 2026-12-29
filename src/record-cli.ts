@@ -5,7 +5,15 @@ import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { writeSpec } from './spec-file.js';
-import { capture, leftover, replay, localUrl, RecordingError, WriteConflict } from './record.js';
+import {
+  capture,
+  leftover,
+  replay,
+  localUrl,
+  RecordingError,
+  WriteConflict,
+  type RecordedPair,
+} from './record.js';
 import { ConcurrentEditError, type EditCase } from './concurrent.js';
 
 function regression(
@@ -133,6 +141,7 @@ export async function record(args: string[]) {
     throw error;
   });
   let stage = 'setup';
+  const slow = '\nA slow save may still finish after this check.';
   const cancelled = new Error('Cancelled.');
   const blockWorkers = !!v['block-service-workers'];
   const newContext = () =>
@@ -147,20 +156,23 @@ export async function record(args: string[]) {
     process.off('SIGINT', stop);
     (context ?? browser).close().catch(() => {});
   });
+  let left: Awaited<ReturnType<typeof leftover>> | null | undefined;
+  async function readLeft() {
+    if (!captured || !context) return null;
+    try {
+      return await leftover(
+        signal.aborted ? await newContext() : context,
+        captured.recording,
+        driver?.open,
+        driver?.read,
+      );
+    } catch {
+      return null;
+    }
+  }
   async function finish(text: string, report: object) {
     const early = signal.aborted;
-    let left: Awaited<ReturnType<typeof leftover>> | null = null;
-    try {
-      if (captured && context)
-        left = await leftover(
-          signal.aborted ? await newContext() : context,
-          captured.recording,
-          driver?.open,
-          driver?.read,
-        );
-    } catch {
-      // A failed final read leaves the original verdict intact.
-    }
+    if (left === undefined) left = await readLeft();
     if (signal.aborted && !early) {
       process.exitCode = 130;
       text += '\nInterrupted during the final read.';
@@ -205,6 +217,7 @@ export async function record(args: string[]) {
       stage = 'confirm';
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
     }
+    let expected: RecordedPair = ['demonstrated', 'demonstrated'];
     const lost: EditCase[] = [];
     const results = [];
     for (const side of ['first', 'second'] as const) {
@@ -218,7 +231,9 @@ export async function record(args: string[]) {
             scenario,
             driver?.open,
             driver?.read,
+            expected,
           );
+          expected = ['original', 'original'];
           results.push({ scenario, outcome: 'preserved', retriedAfter });
         } catch (e) {
           if (
@@ -228,11 +243,27 @@ export async function record(args: string[]) {
             mode !== 'stale'
           )
             throw e;
+          expected = side === 'first' ? ['demonstrated', 'original'] : ['original', 'demonstrated'];
           results.push({ scenario, outcome: 'overwritten' });
           lost.push(scenario);
         }
         if (signal.aborted) throw cancelled;
       }
+    }
+    stage = 'verify';
+    left = await readLeft();
+    signal.throwIfAborted();
+    if (!left || left[0] !== expected[0] || left[1] !== expected[1]) {
+      process.exitCode = 2;
+      const reason = left
+        ? 'The result changed on the final read.'
+        : 'Could not verify the final state.';
+      return await finish(stage + ' ' + reason + slow, {
+        status: 'inconclusive',
+        stage,
+        reason,
+        results: results.slice(0, -1),
+      });
     }
     stage = 'write';
     let writeFailed = false;
@@ -270,7 +301,6 @@ export async function record(args: string[]) {
     });
   } catch (e) {
     process.exitCode = signal.aborted ? 130 : 2;
-    const slow = '\nA slow save may still finish after this check.';
     if (signal.aborted)
       return await finish(stage + ' interrupted' + slow, { status: 'interrupted', stage });
     if (e === cancelled) return await finish('cancelled', { status: 'cancelled', stage });

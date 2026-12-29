@@ -181,7 +181,8 @@ If either field holds an unknown value before a scenario, the run stops with
 else **during** a scenario can still be overwritten. Ctrl+C during the run
 stops further saves before this check. After an `inconclusive`, `conflict` or
 `interrupted` run, a save already sent can still finish later, so the listed
-states may be out of date.
+states may be out of date. Interrupting the final read can leave `left` as
+`null`. Stateprint does not retry that read.
 
 ## Read the result
 
@@ -198,10 +199,6 @@ invalidate the comparison.
   passed. If the final values after the second save differ from the expected
   pair, the recorder waits 250 ms and reopens the editor to confirm the mismatch.
   A loss that appears during confirmation also needs another matching read.
-  On `main` (unreleased), the recorder then closes both editing tabs and checks
-  any apparent overwrite once more in a fresh tab, using the read helper too
-  if supplied. If the result changes or cannot be verified, replay stops
-  before the next reset and no regression is written.
   A recovery after the final check can still look like an overwrite.
 - Exit 2 stops the comparison. With `--json`, a single matching write
   rejected with HTTP 409 or 412 returns `status: "conflict"`, `httpStatus`
@@ -213,6 +210,22 @@ invalidate the comparison.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error. If writing the spec fails after a confirmed
   overwrite, JSON can still report `possible-overwrite` with `written: false`.
+
+On `main` (unreleased), the recorder closes both editing tabs and checks
+the result again in a fresh tab, including the read helper if supplied.
+This applies to preserved edits and apparent overwrites in both orders.
+A mismatch stops replay before the next reset. The CLI checks the starting
+pair against the previous result, even when each value is one it has seen
+before. Standalone regressions have no previous scenario. If you chain
+calls to `replay` yourself, its optional sixth argument is the expected
+pair in field order, for example `['original', 'demonstrated']`.
+
+Before reporting success or writing a regression, the CLI compares `left`
+with the outcome of the last scenario. A missing or contradictory final
+read returns exit 2 with `stage: "verify"`. In that case `results` includes
+the first three scenarios and omits the last one because its outcome is
+uncertain.
+Changes after the last read can still go unnoticed.
 
 Some editors handle a conflict by retrying the change themselves. Stateprint
 never sends a retry. With a [read helper](#cross-check-a-saved-record), it

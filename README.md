@@ -46,7 +46,8 @@ values, so use the [replay summary](https://github.com/kyungseopk1m/stateprint/b
 to share results.
 
 On `main` (unreleased), [reuse an existing opener or read helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#edit-by-hand-with-existing-helpers)
-while you edit by hand. The recorder rechecks a suspected overwrite after both editing tabs close.
+while you edit by hand. The recorder rechecks each result after both editing tabs
+close. If the final read disagrees, it stops before writing a regression.
 
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.
