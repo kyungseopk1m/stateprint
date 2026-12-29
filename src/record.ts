@@ -171,7 +171,19 @@ async function input(page: Page, field: Field) {
   return value;
 }
 
-async function accepted(request: Request) {
+export class WriteConflict extends Error {
+  constructor(
+    readonly status: 409 | 412,
+    readonly phase: 'demonstration' | 'reset' | 'first-save' | 'second-save',
+  ) {
+    super(`Write rejected due to a conflict during ${phase} (HTTP ${status}).`);
+    this.name = 'WriteConflict';
+  }
+}
+
+export class RecordingError extends Error {}
+
+async function accepted(request: Request): Promise<boolean | 409 | 412> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const response = await Promise.race([
     request.response(),
@@ -180,7 +192,8 @@ async function accepted(request: Request) {
     }),
   ]).finally(() => clearTimeout(timer));
   if (!response || response.fromServiceWorker()) return false;
-  if ([409, 412].includes(response.status())) throw new Error('Write rejected due to a conflict.');
+  const status = response.status();
+  if (status === 409 || status === 412) return status;
   if (response.ok()) return true;
   const location = response.headers().location;
   return (
@@ -219,7 +232,7 @@ export async function capture(
       click.fields.length !== 2 ||
       !/^(save|update|apply|submit)\b/i.test(click.button)
     )
-      throw new Error('Expected two identifiable text fields and one Save click.');
+      throw new RecordingError('Expected two identifiable text fields and one Save click.');
     const values = click.fields.map((f) => f.after);
     if (
       values.some((v) => !v) ||
@@ -227,26 +240,26 @@ export async function capture(
       new Set(values).size !== 2 ||
       new Set(click.fields.map((f) => f.css)).size !== 2
     )
-      throw new Error('Use two distinct values and controls.');
+      throw new RecordingError('Use two distinct values and controls.');
     const req = writes[0];
-    if (
-      !req ||
-      early.has(req) ||
-      !matches(page, req, new URL(url).origin, values) ||
-      !(await accepted(req)) ||
-      writes.length !== 1
-    )
-      throw new Error('No unique successful write for these fields.');
+    const result =
+      req && !early.has(req) && matches(page, req, new URL(url).origin, values)
+        ? await accepted(req)
+        : false;
+    if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
+    if (!req || writes.length !== 1 || !result)
+      throw new RecordingError('No unique successful write for these fields.');
+    if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
     const keys = values.map((value) => payload(req).find(([, v]) => v === value)![0]);
     const fresh = await visit(context, url, open);
     try {
       for (const f of click.fields)
         if ((await input(fresh, f)) !== f.after)
-          throw new Error('Recorded changes did not persist.');
+          throw new RecordingError('Recorded changes did not persist.');
     } finally {
       await fresh.close();
     }
-    if (writes.length !== 1) throw new Error('Multiple writes observed.');
+    if (writes.length !== 1) throw new RecordingError('Multiple writes observed.');
     // The full write URL may carry a token, so keep it out of the saved recording.
     return {
       target: req.url(),
@@ -287,7 +300,7 @@ export async function replay(
 ) {
   const origin = localUrl(r.url).origin;
   const [a, b] = r.fields;
-  if (!a || !b || r.keys?.length !== 2) throw new Error('Expected two fields.');
+  if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
   const writes = new WeakMap<Page, Request[]>();
   const load = async () => {
     const page = await visit(context, r.url, open);
@@ -310,12 +323,16 @@ export async function replay(
       await p.close();
     }
   }
-  async function save(p: Page, changes: [Field, string][]) {
+  async function save(
+    p: Page,
+    changes: [Field, string][],
+    phase: 'reset' | 'first-save' | 'second-save',
+  ) {
     const values = changes.map(([, v]) => v);
     const keys = changes.map(([f]) => r.keys[r.fields.indexOf(f)]!);
-    if (new URL(p.url()).origin !== origin) throw new Error('Unexpected origin.');
+    if (new URL(p.url()).origin !== origin) throw new RecordingError('Unexpected origin.');
     const seen = writes.get(p)!;
-    if (seen.length) throw new Error('Unexpected write before submission.');
+    if (seen.length) throw new RecordingError('Unexpected write before submission.');
     const [write] = await Promise.all([
       p.waitForRequest((q) => isWrite(q, origin)),
       p.getByRole('button', { name: r.button, exact: true }).click(),
@@ -323,19 +340,21 @@ export async function replay(
     if (
       write.method() !== r.method ||
       new URL(write.url()).pathname !== r.path ||
-      !matches(p, write, origin, values, keys) ||
-      !(await accepted(write))
+      !matches(p, write, origin, values, keys)
     )
-      throw new Error('Write failed.');
+      throw new RecordingError('Write failed.');
+    const result = await accepted(write);
     await new Promise((resolve) => setTimeout(resolve, 350));
-    if (seen.length !== 1) throw new Error('Multiple writes observed.');
+    if (seen.length !== 1) throw new RecordingError('Multiple writes observed.');
+    if (typeof result === 'number') throw new WriteConflict(result, phase);
+    if (!result) throw new RecordingError('Write failed.');
   }
   // Reuse only a disposable record in one of the four known states.
   const p = await load();
   try {
     const state = await inspect(p);
     if (![a.before, a.after].includes(state.a) || ![b.before, b.after].includes(state.b))
-      throw new Error('Unexpected starting values.');
+      throw new RecordingError('Unexpected starting values.');
     const changed: [Field, string][] = [];
     for (const [key, f] of [
       ['a', a],
@@ -346,17 +365,20 @@ export async function replay(
         changed.push([f, f.after]);
       }
     }
-    if (changed.length) await save(p, changed);
+    if (changed.length) await save(p, changed, 'reset');
   } finally {
     await p.close();
   }
   const baseline = await read();
-  if (baseline.a !== a.after || baseline.b !== b.after) throw new Error('Reset failed.');
+  if (baseline.a !== a.after || baseline.b !== b.after) throw new RecordingError('Reset failed.');
   const change = (field: 'a' | 'b', f: Field) => ({
     field,
     value: f.before,
     fill: (page: Page) => page.locator(f.css).fill(f.before),
-    save: (page: Page) => save(page, [[f, f.before]]),
+    save: (page: Page) => {
+      const first = scenario.endsWith(':first') ? a : b;
+      return save(page, [[f, f.before]], f === first ? 'first-save' : 'second-save');
+    },
   });
   return concurrentEdit({
     scenario,

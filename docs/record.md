@@ -72,7 +72,7 @@ fields are checked, so reset the fixture if a save also changes derived data.
 If either field holds an unknown value before a scenario, the run stops with
 `Unexpected starting values.` and leaves it alone. A change made by someone
 else **during** a scenario can still be overwritten. Ctrl+C during the run
-stops further saves before this check. After an `inconclusive` or
+stops further saves before this check. After an `inconclusive`, `conflict` or
 `interrupted` run, a save already sent can still finish later, so the listed
 states may be out of date.
 
@@ -89,8 +89,13 @@ invalidate the comparison.
 - Exit 0 means both orders preserved both edits.
 - Exit 3 means a stale save reverted the first change after its control
   passed. Only those directions go into the optional regression.
-- Exit 2 means the comparison was inconclusive or you cancelled it. With
-  `--json` the status is `inconclusive` or `cancelled`.
+- Exit 2 stops the comparison. With `--json`, a single matching write
+  rejected with HTTP 409 or 412 returns `status: "conflict"`, `httpStatus`
+  and the current `stage`. The `phase` identifies the rejected write as
+  `demonstration`, `reset`, `first-save` or `second-save`. Check the retained
+  data and the app's policy. A rejection alone cannot prove that both
+  edits survived. Other incomplete runs return `inconclusive` or `cancelled`.
+  None generates a regression.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error.
 
@@ -100,6 +105,28 @@ settings separately through Playwright. A reproduced overwrite fails with
 `OVERWRITTEN`. If the app fixes the loss by rejecting stale writes with
 409 or 412, record reports a conflict and the test still fails. Adapt the
 test to assert the expected rejection and the retained data. No existing file is replaced.
+
+## Share a replay result
+
+Playwright's HTML report can include field values in Fill steps. To share a
+summary of a generated test, run it with just the Stateprint summary reporter.
+
+```sh
+npx playwright test lost.spec.ts --workers=1 --reporter=stateprint/summary
+```
+
+Share only the resulting `stateprint-report.html` in the working directory.
+Move a previous report first. The reporter fails the run if it cannot create
+a new file, even if the test has already saved changes. The table shows
+each attempt, save order, retry number and Playwright status.
+It recognizes exact overwrite and HTTP conflict messages
+from generated tests. Other failures keep their status without error details.
+Other test names appear as “Other test”.
+
+This reporter omits input values, paths, steps, attachments and logs. It
+does not scrub the spec, terminal, traces or files from other reporters.
+
+## Supported editors
 
 The recorder needs unique, stable controls and one button whose name starts
 with Save, Update, Apply or Submit. It matches both values in one same-origin

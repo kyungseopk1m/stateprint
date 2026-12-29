@@ -4,6 +4,10 @@
   "description": "Check for lost saves, missing records and unintended deletions in Playwright tests.",
   "type": "commonjs",
   "exports": {
+    "./summary": {
+      "types": "./dist/summary.d.ts",
+      "default": "./dist/summary.js"
+    },
     "./record": {
       "types": "./dist/record.d.ts",
       "default": "./dist/record.js"

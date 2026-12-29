@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 test-results/
+/test-results-cli-*/
 playwright-report/
 *.tgz
 *.log
@@ -10,3 +11,4 @@ playwright-report/
 .DS_Store
 
 /stateprint-demo.html
+/stateprint-report.html

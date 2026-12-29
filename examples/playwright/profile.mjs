@@ -5,7 +5,7 @@ function inputValue(value) {
   return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 }
 
-function editor(profile, fullWrite) {
+function editor(profile, fullWrite, version) {
   return `
     <label>Name <input name="name" value="${inputValue(profile.name)}"></label>
     <label>City <input name="city" value="${inputValue(profile.city)}"></label>
@@ -20,7 +20,7 @@ function editor(profile, fullWrite) {
         }
         const response = await fetch('/profile', {
           method: full ? 'PUT' : 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ${version === undefined ? '' : `'If-Match': '"${version}"'`} },
           body: JSON.stringify(edits),
         });
         await response.json();
@@ -32,11 +32,14 @@ function editor(profile, fullWrite) {
 export async function startProfile(outcome = 'save') {
   const profile = { name: 'Lee', city: 'London' };
   const writes = [];
+  let version = 0;
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/' || req.url === '/?full') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      return res.end(editor(profile, outcome === 'full'));
+      return res.end(
+        editor(profile, outcome === 'full', outcome === 'conflict' ? version : undefined),
+      );
     }
     if (req.url !== '/profile') return res.writeHead(404).end();
     res.setHeader('Content-Type', 'application/json');
@@ -63,6 +66,9 @@ export async function startProfile(outcome = 'save') {
     writes.push({ ...edits });
     if (outcome === 'reject') return res.end(JSON.stringify({ error: 'Invalid profile' }));
     if (outcome === 'name only') delete edits.city;
+    if (outcome === 'conflict' && req.headers['if-match'] !== `"${version}"`)
+      return res.writeHead(412).end('{}');
+    version++;
     Object.assign(profile, edits);
     if (outcome === 'no reply' && writes.length > 1) return;
     res.end(JSON.stringify({ ok: true }));

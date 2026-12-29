@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, statSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { capture, leftover, replay, localUrl } from './record.js';
+import { capture, leftover, replay, localUrl, RecordingError, WriteConflict } from './record.js';
 import { ConcurrentEditError, type EditCase } from './concurrent.js';
 
 function regression(
@@ -209,13 +209,18 @@ export async function record(args: string[]) {
     if (signal.aborted)
       return await finish(stage + ' interrupted' + slow, { status: 'interrupted', stage });
     if (e === cancelled) return await finish('cancelled', { status: 'cancelled', stage });
+    if (e instanceof WriteConflict)
+      return await finish(stage + ' ' + e.message + slow, {
+        status: 'conflict',
+        stage,
+        phase: e.phase,
+        httpStatus: e.status,
+        reason: e.message,
+      });
     const reason =
       e instanceof ConcurrentEditError
         ? e.code
-        : e instanceof Error &&
-            /^(Write rejected due to a conflict|Multiple writes observed|Unexpected write before submission|Expected two identifiable|Use two distinct|Recorded changes did not persist|No unique successful|Unexpected starting values|Reset failed|Write failed)/.test(
-              e.message,
-            )
+        : e instanceof RecordingError
           ? e.message
           : 'Could not verify this step.';
     await finish(stage + ' ' + reason + slow, { status: 'inconclusive', stage, reason });

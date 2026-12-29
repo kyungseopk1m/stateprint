@@ -12,7 +12,7 @@ function run(cwd, ...args) {
     ),
   );
 }
-for (const mode of ['full', 'patch', 'name only', 'reject']) {
+for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
   test('records one edit and checks ' + mode, async (t) => {
     const server = await startProfile(mode);
     const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
@@ -49,6 +49,15 @@ for (const mode of ['full', 'patch', 'name only', 'reject']) {
     assert.doesNotMatch(r.stdout, /Ada|York|Lee|London/);
     const report = JSON.parse(r.stdout);
     assert.equal(existsSync(join(cwd, 'lost.spec.ts')), mode === 'full');
+    if (mode === 'conflict') {
+      assert.equal(report.status, 'conflict');
+      assert.equal(report.httpStatus, 412);
+      assert.equal(report.phase, 'second-save');
+      assert.equal(report.stage, 'stale:first');
+      assert.deepEqual(report.left, ['original', 'demonstrated']);
+      assert.equal(server.writes.length, 6);
+      return;
+    }
     if (expected === 2) {
       assert.equal(report.status, 'inconclusive');
       assert.equal(report.left, null);
@@ -64,9 +73,17 @@ for (const mode of ['full', 'patch', 'name only', 'reject']) {
         'test',
         'lost.spec.ts',
         '--workers=1',
-        '--reporter=json',
+        '--reporter=json,' + resolve('dist/summary.js'),
       );
       assert.equal(replay.code, 1, replay.stderr);
+      assert.ok(existsSync(join(cwd, 'stateprint-report.html')), replay.stderr);
+      const html = readFileSync(join(cwd, 'stateprint-report.html'), 'utf8');
+      assert.doesNotMatch(html, /Ada|York|Lee|London|127\.0\.0\.1|lost\.spec|driver\.mjs/);
+      for (const side of ['first', 'second'])
+        assert.ok(
+          html.includes(`stale:${side}</td><td>0</td><td>failed</td><td>OVERWRITTEN`),
+          html,
+        );
       const data = JSON.parse(replay.stdout);
       assert.equal(data.stats.unexpected, 2);
       for (const spec of data.suites[0].specs)
@@ -105,15 +122,38 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  for (const mode of ['extra', 'sensitive', 'conflict', 'hang']) {
+  for (const mode of [
+    'retry',
+    'extra',
+    'sensitive',
+    'conflict',
+    'extra-conflict',
+    'driver',
+    'hang',
+  ]) {
     const path = join(cwd, 'driver.mjs');
     writeFileSync(
       path,
       `export async function edit(page){
  const mode=${JSON.stringify(mode)};
+ if(mode==='retry'){
+   await page.route('**/profile',async route=>{
+     await new Promise(resolve=>setTimeout(resolve,600));
+     await route.fulfill({status:409,body:'{}'});
+   });
+   await page.evaluate(()=>{
+     const send=window.fetch;
+     window.fetch=async (...args)=>{
+       const response=await send(...args);
+       if(response.status===409)setTimeout(()=>send(...args),50);
+       return response;
+     };
+   });
+ }
  if(mode==='sensitive')await page.locator('[name=city]').evaluate(el=>el.setAttribute('aria-label','user_pin'));
- if(mode==='extra')await page.locator('button').evaluate(el=>el.addEventListener('click',()=>setTimeout(()=>fetch('/extra',{method:'POST'}),200)));
- if(mode==='conflict'||mode==='hang')await page.route('**/profile',route=> mode==='hang'?undefined:route.fulfill({status:409,body:'{}'}));
+ if(mode==='driver')throw new Error('Write failed: private data');
+ if(mode.startsWith('extra'))await page.locator('button').evaluate(el=>el.addEventListener('click',()=>setTimeout(()=>fetch('/extra',{method:'POST'}),200)));
+ if(mode.endsWith('conflict')||mode==='hang')await page.route('**/profile',route=> mode==='hang'?undefined:route.fulfill({status:409,body:'{}'}));
  await page.locator('[name=name]').fill('Ada'+mode);
  await page.locator('[name=city]').fill('York'+mode);
  await page.getByRole('button').click();
@@ -134,14 +174,20 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     assert.equal(r.code, 2, r.stderr + r.stdout);
     const result = JSON.parse(r.stdout);
     assert.equal(result.stage, 'record');
-    assert.match(
-      result.reason,
-      mode === 'conflict'
-        ? /conflict/
-        : mode === 'sensitive'
-          ? /identifiable/
-          : /unique successful/,
-    );
+    assert.equal(result.status, mode === 'conflict' ? 'conflict' : 'inconclusive');
+    assert.equal(result.httpStatus, mode === 'conflict' ? 409 : undefined);
+    assert.equal(result.phase, mode === 'conflict' ? 'demonstration' : undefined);
+    assert.doesNotMatch(r.stdout, /Ada|York|private data/);
+    if (mode === 'driver') assert.equal(result.reason, 'Could not verify this step.');
+    else
+      assert.match(
+        result.reason,
+        mode === 'conflict'
+          ? /conflict/
+          : mode === 'sensitive'
+            ? /identifiable/
+            : /unique successful/,
+      );
     assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
   }
 });
@@ -317,6 +363,38 @@ const edit = `export async function edit(page) {
   await page.getByRole('button', { name: 'Save' }).click();
   await page.getByText('Profile saved').waitFor();
 }`;
+
+for (const [phase, writes] of [
+  ['first-save', 1],
+  ['reset', 3],
+]) {
+  test('identifies a rejected ' + phase + ' during replay', async (t) => {
+    const server = await startProfile();
+    const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+    t.after(() => {
+      server.close();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    writeFileSync(
+      join(cwd, 'driver.mjs'),
+      `let saves = 0;
+export async function open(page) {
+  await page.route('**/profile', route => {
+    if (saves++ === ${writes}) return route.fulfill({status: 409, body: '{}'});
+    return route.continue();
+  });
+}
+` + edit,
+    );
+    const args = ['--driver', 'driver.mjs', '--run', '--write', 'lost.spec.ts'];
+    const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
+    assert.equal(r.code, 2, r.stderr + r.stdout);
+    assert.ok(r.stdout.includes('conflict during ' + phase + ' (HTTP 409)'), r.stdout);
+    assert.match(r.stdout, /slow save may still/);
+    assert.equal(server.writes.length, writes);
+    assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
+  });
+}
 
 test('reads the record again after a save gets no response', async (t) => {
   const server = await startProfile('no reply');

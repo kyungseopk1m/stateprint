@@ -354,8 +354,11 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     symlinkSync(runner, join(cwd, 'node_modules/playwright'), 'junction');
     copyFileSync(join(root, 'examples/playwright/delete.spec.mjs'), join(cwd, 'delete.spec.mjs'));
     const result = execFileSync(process.execPath, [
-      join(runner, 'cli.js'), 'test', 'delete.spec.mjs', '--workers=1', '--reporter=json',
+      join(runner, 'cli.js'), 'test', 'delete.spec.mjs', '--workers=1', '--reporter=json,stateprint/summary',
     ], { cwd, encoding: 'utf8' });
+    const html = readFileSync(join(cwd, 'stateprint-report.html'), 'utf8');
+    assert.match(html, /Stateprint replay · passed/);
+    assert.doesNotMatch(html, /delete\.spec/);
     const { stats } = JSON.parse(result);
     assert.equal(stats.expected, 2);
     assert.equal(stats.skipped, 0);

@@ -21,6 +21,8 @@ when you also need to check what a write left untouched.
 [Record one save](docs/record.md) to try both edit orders and keep a
 regression for a lost update. Use only disposable local data. The recorder
 makes repeated writes and the generated test contains the field values.
+Playwright's HTML report can show those values too. Use the
+[replay summary](docs/record.md#share-a-replay-result) to share results.
 
 ## Generate a two-tab check (experimental)
 
