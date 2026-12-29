@@ -6,6 +6,7 @@ import { specPath, writeSpec } from './spec-file.js';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
+       stateprint demo
        stateprint record <loopback-url> --run [--write lost.spec.ts] [--help]
        stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
   --dom             Verify two changed inputs in a successful save request before replay
@@ -63,6 +64,10 @@ const exploreOptions = {
 } as const;
 
 async function main() {
+  if (process.argv[2] === 'demo') {
+    const { demo } = await import('./demo.js');
+    return demo(process.argv.slice(3));
+  }
   if (process.argv[2] === 'record') {
     const { record } = await import('./record-cli.js');
     return record(process.argv.slice(3));

@@ -38,6 +38,35 @@ Never record secrets or personal data. The optional new spec includes the URL,
 write path, field names, selectors and **both old and new values** in plain
 text. Review it locally. The CLI does not copy browser state into the spec.
 
+## Try the demo
+
+On `main` (unreleased), you can try the recorder before connecting your own app.
+These commands use a fresh checkout of this repository.
+
+```sh
+npm ci
+npm run build
+npx playwright install chromium
+node dist/cli.js demo
+```
+
+With this build installed in a Playwright project, use `npx stateprint demo`.
+The command starts an in-memory profile editor on a random loopback port.
+It records one edit with a read helper, checks both save orders and generates
+`lost.spec.ts` in a temporary directory. Two failures are expected on the first run.
+
+```text
+2 failures in lost.spec.ts. Each tab sent the whole profile.
+  Saving the city reverted the name from Lee to Ada.
+  Saving the name reverted the city from Oslo to York.
+```
+
+Each tab then sends only the fields it changed. The same two tests run again.
+The command exits successfully only if it reproduces both overwrites and
+both tests pass after the change. It removes the temporary tests and stops
+the editor. It does not load your Playwright config or accept a URL.
+Use [record](#record-one-edit) with disposable data to test your own app.
+
 ## Edit by hand with existing helpers
 
 On `main` (unreleased), pass `--helpers` to open a dialog or cross-check

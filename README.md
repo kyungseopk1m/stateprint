@@ -20,6 +20,21 @@ when you also need to check what a write left untouched.
 
 The recorder, reporter, `explore` and `concurrentEdit` require Stateprint 0.4.0 or later.
 
+## Try a lost update locally
+
+The demo requires the unreleased build on `main`. With that build, Playwright
+and Chromium installed, run this command in your test project.
+
+```sh
+npx stateprint demo
+```
+
+Both tabs show “Saved”, but saving the city from an older tab undoes a name change.
+The demo checks the stored profile through an API and generates two Playwright tests.
+It runs them again after the editor switches to sending only changed fields.
+The app uses synthetic data and removes the temporary tests when it finishes.
+[Setup and expected output](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#try-the-demo)
+
 ## Record a local edit (experimental)
 
 [Record one save](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md) to try both edit orders and keep a
