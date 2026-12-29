@@ -83,6 +83,11 @@ it stops with `inconclusive` and does not generate a regression. A failed read
 or an eight-second timeout gives `READ_FAILED`. Missing or unsupported fields
 give `READ_FIELD_MISMATCH`. JSON includes `readSource: "helper"` when enabled.
 Generated tests import the same helper. Keep the driver with the test.
+Use `.mjs` for an ES module driver. If you type-check the generated file
+with strict TypeScript settings, enable `allowJs` in your test project or
+provide declarations for the driver. Tests that import helpers from an
+`.mjs` driver need a module setting that supports dynamic imports, such as
+`NodeNext` or `ESNext`.
 
 ## Check what is left
 

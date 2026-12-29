@@ -14,10 +14,13 @@ function regression(
   hasOpen: boolean,
   blockWorkers: boolean,
 ) {
-  const helpers = [hasOpen && 'open', recording.requiresReader && 'read'].filter(Boolean);
-  const helper = helpers.length
-    ? `  const { ${helpers.join(', ')} } = await import(${JSON.stringify(driverPath)});\n`
-    : '';
+  const helpers = [hasOpen && 'open', recording.requiresReader && 'read']
+    .filter(Boolean)
+    .join(', ');
+  const driver = JSON.stringify(driverPath);
+  const esm = driverPath.endsWith('.mjs');
+  const imports = helpers && !esm ? `import { ${helpers} } from ${driver};\n` : '';
+  const load = helpers && esm ? `  const { ${helpers} } = await import(${driver});\n` : '';
   const args = recording.requiresReader
     ? `, ${hasOpen ? 'open' : 'undefined'}, read`
     : hasOpen
@@ -25,13 +28,13 @@ function regression(
       : '';
   const cases = lost.map(
     (scenario) => `test('lost edit ${scenario}', async ({ context }) => {
-${helper}  await replay(context, recording, '${scenario}'${args});
+${load}  await replay(context, recording, '${scenario}'${args});
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
 import { test } from 'playwright/test';
 import { replay } from 'stateprint/record';
-
+${imports}
 const recording: Parameters<typeof replay>[1] = ${JSON.stringify(recording, null, 2)};
 
 ${blockWorkers ? "test.use({ serviceWorkers: 'block' });\n" : ''}test.describe.configure({ mode: 'default' });

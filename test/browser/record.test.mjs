@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startProfile } from '../../examples/playwright/profile.mjs';
 
@@ -381,15 +381,20 @@ const cached = `export async function open(page) {
   });
 }`;
 
-async function recordWith(t, mode, helpers, ...options) {
+async function recordWith(t, mode, helpers, { plainJs = false, options = [] } = {}) {
   const server = await startProfile(mode);
   const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
   t.after(() => {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  writeFileSync(join(cwd, 'driver.mjs'), [edit, helpers].join('\n'));
-  const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts', ...options];
+  const filename = plainJs ? 'helpers/driver.js' : 'driver.mjs';
+  if (plainJs) {
+    mkdirSync(join(cwd, 'helpers'));
+    writeFileSync(join(cwd, 'helpers/package.json'), '{}');
+  }
+  writeFileSync(join(cwd, filename), [edit, helpers].join('\n'));
+  const args = ['--driver', filename, '--run', '--json', '--write', 'lost.spec.ts', ...options];
   const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
   assert.doesNotMatch(r.stdout + r.stderr, /Ada|York|Lee|London|private/);
   return {
@@ -711,14 +716,13 @@ test('carries an explicit service worker setting into the generated test', async
   assert.match(normal.result.reason, /--block-service-workers/);
   assert.equal(normal.server.writes.length, 1);
   assert.ok(!existsSync(normal.spec));
-  const { cwd, code, result, spec } = await recordWith(
-    t,
-    'worker',
-    driver,
-    '--block-service-workers',
-  );
+  const { cwd, code, result, spec } = await recordWith(t, 'worker', driver, {
+    plainJs: true,
+    options: ['--block-service-workers'],
+  });
   assert.equal(code, 3);
   assert.equal(result.serviceWorkers, 'block');
+  assert.match(readFileSync(spec, 'utf8'), /import \{ open \} from "\.\/helpers\/driver\.js"/);
   assert.match(readFileSync(spec, 'utf8'), /test.use\(\{ serviceWorkers: 'block' \}\)/);
   await checkGeneratedReplay(cwd);
 });
@@ -738,6 +742,7 @@ test('type-checks and runs a generated regression for streamed JSON', async (t) 
     cwd,
     resolve('node_modules/typescript/bin/tsc'),
     '--noEmit',
+    '--strict',
     '--allowJs',
     '--module',
     'NodeNext',
