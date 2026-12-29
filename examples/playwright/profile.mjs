@@ -35,11 +35,24 @@ export async function startProfile(outcome = 'save') {
   let version = 0;
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (outcome === 'worker' && req.url === '/worker.js') {
+      res.setHeader('Content-Type', 'application/javascript');
+      return res.end(`
+        self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+        self.addEventListener('fetch', e => {
+          if (e.request.method === 'PUT') e.respondWith(fetch(e.request));
+        });
+      `);
+    }
     if (req.url === '/' || req.url === '/?full') {
       if (outcome === 'cookie') res.setHeader('Set-Cookie', 'fixture=ready; Path=/');
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end(
-        editor(profile, outcome === 'full', outcome === 'conflict' ? version : undefined),
+        editor(
+          profile,
+          ['full', 'worker', 'stream'].includes(outcome),
+          outcome === 'conflict' ? version : undefined,
+        ),
       );
     }
     if (req.url !== '/profile') return res.writeHead(404).end();
@@ -72,7 +85,7 @@ export async function startProfile(outcome = 'save') {
     version++;
     Object.assign(profile, edits);
     if (outcome === 'no reply' && writes.length > 1) return;
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify(outcome === 'stream' ? profile : { ok: true }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

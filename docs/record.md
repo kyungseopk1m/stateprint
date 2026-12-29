@@ -68,13 +68,14 @@ export async function read(request, url) {
 
 The request context shares the browser's cookies. The URL is the editor URL.
 Return a successful Playwright APIResponse with a JSON object or the object
-itself. Use the exact top-level keys sent by the save request. Values must
-be strings or finite numbers, which are compared as strings. For nested data,
+itself. Use the exact top-level keys sent by the save request. When the body
+is [unavailable](#when-a-request-body-is-missing), use the response keys instead.
+Values must be strings or finite numbers, compared as strings. For nested data,
 return a flat object from your helper. Check the record ID and application
 errors yourself. Never write or reuse a cached result in this function.
 
 Stateprint reads before the demonstration. A failed read stops the driver
-before it edits. Stateprint only learns the field keys from the save request,
+before it edits. Stateprint only learns the field keys during the save,
 so a stale starting value can be caught **after one real save**. It checks
 both the original and saved values, then checks again before each reset
 and on fresh reads during replay. If the values disagree,
@@ -158,12 +159,34 @@ does not scrub the spec, terminal, traces or files from other reporters.
 For local diagnostics, use `--reporter=list,stateprint/summary` on the
 initial run. Rerunning the test repeats real saves.
 
+## When a request body is missing
+
+Chromium can hide the JSON body of a streamed request. If the request has a
+positive `Content-Length` and the save returns the edited fields as top-level
+JSON strings, provide a [read helper](#cross-check-a-saved-record).
+Stateprint matches the two values in the successful response and verifies
+them against both the fresh editor and the independent read. It reports
+`matchedBy: "response"` in JSON. The regression still needs the helper.
+An observable but mismatched request cannot use this fallback. If the first
+save is rejected before a match is established, the result is inconclusive.
+A 409 or 412 during replay of a matched endpoint reports a conflict.
+Full page navigation can discard the response body before Chromium
+exposes it. In that case the recorder stops without a verdict.
+
+If a service worker handles the save, the default check stops. For an app
+that also works without the worker, start a **new run on a reset fixture**
+with `--block-service-workers`. This changes browser behavior. The JSON
+report and generated test include the setting. The result only covers the
+app with service workers blocked.
+
 ## Supported editors
 
 The recorder needs unique, stable controls and one button whose name starts
 with Save, Update, Apply or Submit. It matches both values in one same-origin
-POST, PUT or PATCH with top-level JSON strings or URL-encoded fields. It
-accepts a successful response or a same-origin 302 or 303 followed by the
+POST, PUT or PATCH with top-level JSON strings, URL-encoded fields or a
+multipart form without file uploads. For these forms, CRLF in submitted
+and stored values compares equal to LF in the editor. Stateprint accepts
+a successful response or a same-origin 302 or 303 followed by the
 fresh editor check. Nested data, transformed values, autosaves, additional
 controls and dynamic selectors can prevent a match. Additional same-origin
 writes observed on the demonstration tab or any replay tab stop the check.

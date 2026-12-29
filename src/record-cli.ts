@@ -12,10 +12,11 @@ function regression(
   lost: EditCase[],
   driverPath: string,
   hasOpen: boolean,
+  blockWorkers: boolean,
 ) {
   const helpers = [hasOpen && 'open', recording.requiresReader && 'read'].filter(Boolean);
   const helper = helpers.length
-    ? `import { ${helpers.join(', ')} } from ${JSON.stringify(driverPath)};\n`
+    ? `  const { ${helpers.join(', ')} } = await import(${JSON.stringify(driverPath)});\n`
     : '';
   const args = recording.requiresReader
     ? `, ${hasOpen ? 'open' : 'undefined'}, read`
@@ -24,16 +25,16 @@ function regression(
       : '';
   const cases = lost.map(
     (scenario) => `test('lost edit ${scenario}', async ({ context }) => {
-  await replay(context, recording, '${scenario}'${args});
+${helper}  await replay(context, recording, '${scenario}'${args});
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
 import { test } from 'playwright/test';
 import { replay } from 'stateprint/record';
-${helper}
-const recording = ${JSON.stringify(recording, null, 2)};
 
-test.describe.configure({ mode: 'default' });
+const recording: Parameters<typeof replay>[1] = ${JSON.stringify(recording, null, 2)};
+
+${blockWorkers ? "test.use({ serviceWorkers: 'block' });\n" : ''}test.describe.configure({ mode: 'default' });
 ${cases.join('\n\n')}
 `;
 }
@@ -75,13 +76,14 @@ export async function record(args: string[]) {
       json: { type: 'boolean' },
       driver: { type: 'string' },
       'storage-state': { type: 'string' },
+      'block-service-workers': { type: 'boolean' },
       'ignore-https-errors': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--driver file.mjs] [--storage-state file] [--write lost.spec.ts] [--json]\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--driver file.mjs] [--storage-state file] [--block-service-workers] [--write lost.spec.ts] [--json]\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
     );
     return;
   }
@@ -109,9 +111,11 @@ export async function record(args: string[]) {
   const browser = await chromium.launch({ headless: !!driver, handleSIGINT: false });
   let stage = 'setup';
   const cancelled = new Error('Cancelled.');
+  const blockWorkers = !!v['block-service-workers'];
   const newContext = () =>
     browser.newContext({
       ...(v['storage-state'] ? { storageState: v['storage-state'] } : {}),
+      ...(blockWorkers && { serviceWorkers: 'block' as const }),
       ignoreHTTPSErrors: !!v['ignore-https-errors'],
     });
   let context: Awaited<ReturnType<typeof newContext>> | undefined;
@@ -143,8 +147,13 @@ export async function record(args: string[]) {
       text += '\nInterrupted during the final read.';
       report = { ...report, status: 'interrupted' };
     }
+    if (blockWorkers) report = { ...report, serviceWorkers: 'block' };
+    if (captured?.recording.matchedBy === 'response') report = { ...report, matchedBy: 'response' };
     if (driver?.read) report = { ...report, readSource: 'helper' };
     if (v.json) return console.log(JSON.stringify({ ...report, left }));
+    if (blockWorkers) console.log('Service workers blocked');
+    if (captured?.recording.matchedBy === 'response')
+      console.log('Matched fields in the save response');
     if (driver?.read) console.log('Read source: driver helper');
     console.log(text);
     console.log(
@@ -200,7 +209,7 @@ export async function record(args: string[]) {
       const path = v.driver
         ? './' + relative(dirname(resolve(v.write)), resolve(v.driver)).replaceAll('\\', '/')
         : '';
-      const spec = regression(recording, lost, path, !!driver?.open);
+      const spec = regression(recording, lost, path, !!driver?.open, blockWorkers);
       try {
         writeFileSync(v.write, spec, { flag: 'wx', mode: 0o600 });
       } catch {

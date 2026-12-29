@@ -381,7 +381,7 @@ const cached = `export async function open(page) {
   });
 }`;
 
-async function recordWith(t, mode, helpers) {
+async function recordWith(t, mode, helpers, ...options) {
   const server = await startProfile(mode);
   const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
   t.after(() => {
@@ -389,7 +389,7 @@ async function recordWith(t, mode, helpers) {
     rmSync(cwd, { recursive: true, force: true });
   });
   writeFileSync(join(cwd, 'driver.mjs'), [edit, helpers].join('\n'));
-  const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts'];
+  const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts', ...options];
   const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
   assert.doesNotMatch(r.stdout + r.stderr, /Ada|York|Lee|London|private/);
   return {
@@ -470,7 +470,7 @@ test('keeps the API helper in a generated regression and fails closed if it disa
   const { cwd, server, code, result, spec } = await recordWith(t, 'full', open + read);
   assert.equal(code, 3);
   assert.equal(result.readSource, 'helper');
-  assert.match(readFileSync(spec, 'utf8'), /import \{ open, read \} from/);
+  assert.match(readFileSync(spec, 'utf8'), /const \{ open, read \} = await import\(/);
   const args = [
     resolve('node_modules/playwright/cli.js'),
     'test',
@@ -679,4 +679,73 @@ export async function open(page) {
   assert.equal(code, 130);
   assert.equal(result.status, 'interrupted');
   assert.ok(!existsSync(spec));
+});
+
+async function checkGeneratedReplay(cwd) {
+  const replay = await run(
+    cwd,
+    resolve('node_modules/playwright/cli.js'),
+    'test',
+    'lost.spec.ts',
+    '--workers=1',
+    '--reporter=json',
+  );
+  assert.equal(replay.code, 1);
+  const report = JSON.parse(replay.stdout);
+  assert.equal(report.stats.unexpected, 2);
+  for (const spec of report.suites[0].specs)
+    assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
+}
+
+test('carries an explicit service worker setting into the generated test', async (t) => {
+  const driver = `export async function open(page) {
+    await page.evaluate(async () => {
+      const sw = navigator.serviceWorker;
+      const registration = await sw.register('/worker.js');
+      if (registration && !sw.controller)
+        await new Promise(resolve => sw.addEventListener('controllerchange', resolve, {once:true}));
+    });
+  }`;
+  const normal = await recordWith(t, 'worker', driver);
+  assert.equal(normal.code, 2);
+  assert.match(normal.result.reason, /--block-service-workers/);
+  assert.equal(normal.server.writes.length, 1);
+  assert.ok(!existsSync(normal.spec));
+  const { cwd, code, result, spec } = await recordWith(
+    t,
+    'worker',
+    driver,
+    '--block-service-workers',
+  );
+  assert.equal(code, 3);
+  assert.equal(result.serviceWorkers, 'block');
+  assert.match(readFileSync(spec, 'utf8'), /test.use\(\{ serviceWorkers: 'block' \}\)/);
+  await checkGeneratedReplay(cwd);
+});
+
+test('type-checks and runs a generated regression for streamed JSON', async (t) => {
+  const open = `export async function open(page) {
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = (url, options) => send(new Request(url, options).clone());
+    });
+  }`;
+  const { cwd, code, result } = await recordWith(t, 'stream', open + read);
+  assert.equal(code, 3);
+  assert.equal(result.matchedBy, 'response');
+  assert.equal(result.readSource, 'helper');
+  const types = await run(
+    cwd,
+    resolve('node_modules/typescript/bin/tsc'),
+    '--noEmit',
+    '--allowJs',
+    '--module',
+    'NodeNext',
+    '--target',
+    'ES2022',
+    '--skipLibCheck',
+    'lost.spec.ts',
+  );
+  assert.equal(types.code, 0, types.stdout + types.stderr);
+  await checkGeneratedReplay(cwd);
 });

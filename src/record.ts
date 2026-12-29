@@ -10,6 +10,7 @@ type Recording = Capture & {
   path: string;
   keys: string[];
   requiresReader?: boolean;
+  matchedBy?: 'response' | 'form';
 };
 type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
@@ -123,20 +124,73 @@ function listen() {
     true,
   );
 }
-function payload(req: Request) {
-  const mime = req.headers()['content-type']?.split(';')[0]?.trim();
-  const data = req.postData();
-  if (!data || data.length > 262144) return [];
-  if (mime === 'application/x-www-form-urlencoded') return [...new URLSearchParams(data)];
-  if (mime !== 'application/json') return [];
+
+const bodyLimit = 262144;
+
+function jsonFields(data: string): [string, unknown][] {
   const body = JSON.parse(data);
   return body && typeof body === 'object' && !Array.isArray(body) ? Object.entries(body) : [];
 }
-function matches(
+
+async function formFields(type: string, data: string) {
+  const entries: [string, string][] = [];
+  const form = type.toLowerCase().startsWith('multipart/')
+    ? await new Response(data, { headers: { 'content-type': type } }).formData()
+    : new URLSearchParams(data);
+  for (const [key, value] of form) {
+    if (typeof value === 'string') entries.push([key, value.replaceAll('\r\n', '\n')]);
+    else if (value.name || value.size) return [];
+  }
+  return entries;
+}
+
+async function responseFor(request: Request) {
+  const response = await withinLimit(request.response());
+  if (response?.fromServiceWorker())
+    throw new RecordingError(
+      'Service worker response. Use --block-service-workers only if the editor works without it.',
+    );
+  return response;
+}
+
+async function writeFields(request: Request, allowResponse: boolean, replaying: boolean) {
+  const type = request.headers()['content-type'] ?? '';
+  const mime = type.split(';')[0]?.trim().toLowerCase();
+  const data = request.postData();
+  if (mime === 'application/json' && data === null) {
+    const response = await responseFor(request);
+    if (!response) return;
+    const size = Number(await withinLimit(request.headerValue('content-length')));
+    if (!Number.isSafeInteger(size) || size <= 0 || size > bodyLimit) return;
+    if (!allowResponse)
+      throw new RecordingError(
+        replaying
+          ? 'The recorded request body is no longer visible.'
+          : 'JSON request body unavailable. Add a read helper if the save returns the edited fields.',
+      );
+    if (replaying && [409, 412].includes(response.status())) return 'conflict';
+    if (
+      !response.ok() ||
+      !/^application\/json(?:;|$)/i.test(response.headers()['content-type'] ?? '') ||
+      Number(response.headers()['content-length']) > bodyLimit
+    )
+      return;
+    const text = await withinLimit(response.text());
+    if (!text || text.length > bodyLimit) return;
+    return { entries: jsonFields(text), source: 'response' as const };
+  }
+  if (!data || data.length > bodyLimit) return;
+  if (mime === 'application/json') return { entries: jsonFields(data), source: 'json' as const };
+  if (mime === 'application/x-www-form-urlencoded' || mime === 'multipart/form-data')
+    return { entries: await formFields(type, data), source: 'form' as const };
+}
+
+async function matchWrite(
   page: Page,
   request: Request,
   origin: string,
   values: string[],
+  allowResponse: boolean,
   expected?: string[],
 ) {
   try {
@@ -146,20 +200,28 @@ function matches(
       request.frame() !== page.mainFrame() ||
       new URL(request.url()).origin !== origin
     )
-      return false;
-    const entries = payload(request);
-    const keys = values.map((value, i) =>
-      entries.filter(([k, v]) => v === value && (!expected || expected[i] === k)),
-    );
-    return (
-      keys.every(
-        (k) => k.length === 1 && entries.filter(([key]) => key === k[0]![0]).length === 1,
-      ) && new Set(keys.map((k) => k[0]![0])).size === values.length
-    );
-  } catch {
-    return false;
+      return;
+    const fields = await writeFields(request, allowResponse, !!expected);
+    if (!fields) return;
+    if (fields === 'conflict') return expected && { keys: expected, source: 'response' as const };
+    const { entries, source } = fields;
+    const keys: string[] = [];
+    for (const [i, value] of values.entries()) {
+      const matches = entries.filter(
+        ([key, v]) => v === value && (!expected || expected[i] === key),
+      );
+      if (matches.length !== 1) return;
+      const key = matches[0]![0];
+      if (keys.includes(key) || entries.filter(([k]) => k === key).length !== 1) return;
+      keys.push(key);
+    }
+    return { keys, source };
+  } catch (e) {
+    if (e instanceof RecordingError) throw e;
+    return;
   }
 }
+
 function isWrite(request: Request, origin: string) {
   return (
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) &&
@@ -216,11 +278,11 @@ async function snapshot(context: BrowserContext, url: string, reader: Reader) {
     }
   }
   if (fields.size < 2) throw new RecordingError('READ_FIELD_MISMATCH');
-  return (keys: string[]) =>
+  return (keys: string[], form = false) =>
     keys.map((key) => {
       const value = fields.get(key);
       if (value === undefined) throw new RecordingError('READ_FIELD_MISMATCH');
-      return value;
+      return form ? value.replaceAll('\r\n', '\n') : value;
     });
 }
 
@@ -230,8 +292,8 @@ function verify(values: string[], visible: string[]) {
 }
 
 async function accepted(request: Request): Promise<boolean | 409 | 412> {
-  const response = await withinLimit(request.response());
-  if (!response || response.fromServiceWorker()) return false;
+  const response = await responseFor(request);
+  if (!response) return false;
   const status = response.status();
   if (status === 409 || status === 412) return status;
   if (response.ok()) return true;
@@ -284,18 +346,19 @@ export async function capture(
     )
       throw new RecordingError('Use two distinct values and controls.');
     const req = writes[0];
-    const result =
-      req && !early.has(req) && matches(page, req, new URL(url).origin, values)
-        ? await accepted(req)
-        : false;
+    const match =
+      req && !early.has(req) && writes.length === 1
+        ? await matchWrite(page, req, new URL(url).origin, values, !!reader)
+        : undefined;
+    const result = req && match ? await accepted(req) : false;
     if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
-    if (!req || writes.length !== 1 || !result)
+    if (!req || !match || writes.length !== 1 || !result)
       throw new RecordingError('No unique successful write for these fields.');
     if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
-    const keys = values.map((value) => payload(req).find(([, v]) => v === value)![0]);
+    const { keys, source } = match;
     if (before)
       verify(
-        before(keys),
+        before(keys, source === 'form'),
         click.fields.map((field) => field.before),
       );
     const fresh = await visit(context, url, open);
@@ -308,7 +371,7 @@ export async function capture(
     }
     if (reader) {
       const after = await snapshot(context, url, reader);
-      verify(after(keys), values);
+      verify(after(keys, source === 'form'), values);
     }
     if (writes.length !== 1) throw new RecordingError('Multiple writes observed.');
     // The full write URL may carry a token, so keep it out of the saved recording.
@@ -319,6 +382,7 @@ export async function capture(
         button: click.button,
         keys,
         ...(reader && { requiresReader: true }),
+        ...(reader && source !== 'json' && { matchedBy: source }),
         url,
         method: req.method(),
         path: new URL(req.url()).pathname,
@@ -336,13 +400,14 @@ export async function leftover(
   open?: Opener,
   reader?: Reader,
 ) {
-  if (r.requiresReader && !reader) throw new RecordingError('A read helper is required.');
+  if ((r.requiresReader || r.matchedBy === 'response') && !reader)
+    throw new RecordingError('A read helper is required.');
   const page = await visit(context, r.url, open);
   const values: string[] = [];
   try {
     if (reader) {
       const pick = await snapshot(context, r.url, reader);
-      values.push(...pick(r.keys));
+      values.push(...pick(r.keys, r.matchedBy === 'form'));
     } else {
       for (const f of r.fields) values.push(await input(page, f));
     }
@@ -361,7 +426,8 @@ export async function replay(
   open?: Opener,
   reader?: Reader,
 ) {
-  if (r.requiresReader && !reader) throw new RecordingError('A read helper is required.');
+  if ((r.requiresReader || r.matchedBy === 'response') && !reader)
+    throw new RecordingError('A read helper is required.');
   const origin = localUrl(r.url).origin;
   const [a, b] = r.fields;
   if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
@@ -384,7 +450,7 @@ export async function replay(
     const state = await inspect(p);
     if (reader) {
       const stored = await snapshot(context, r.url, reader);
-      verify(stored(r.keys), [state.a, state.b]);
+      verify(stored(r.keys, r.matchedBy === 'form'), [state.a, state.b]);
     }
     return state;
   }
@@ -415,7 +481,7 @@ export async function replay(
       !pending.delete(write) ||
       write.method() !== r.method ||
       new URL(write.url()).pathname !== r.path ||
-      !matches(p, write, origin, values, keys)
+      !(await matchWrite(p, write, origin, values, r.matchedBy === 'response', keys))
     )
       throw new RecordingError('Write failed.');
     const result = await accepted(write);
