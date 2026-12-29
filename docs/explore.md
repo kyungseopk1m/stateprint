@@ -5,16 +5,16 @@ city. If the name changes back, can you reproduce it on demand?
 
 `stateprint explore` uses one existing Playwright test to try both save orders.
 It can leave a failing Playwright spec for just the orders that lost a change.
-This experimental command is on `main` and is absent from npm 0.3.0.
+This command is experimental.
 
 ## Start with a preview
 
-Install a local build in the **test project**. Use Node 22 or later, the project's
-Playwright installation and TypeScript 5.9 (or the `typescript5` alias).
-From the Stateprint checkout, run `npm ci` and `npm pack`. In the test project:
+[Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
+Use Node 22 or later and the project's Playwright installation.
+Skip the compiler alias if the project already uses TypeScript 5.9.
 
 ```sh
-npm install -D /path/to/stateprint-0.3.0.tgz typescript5@npm:typescript@5.9.3
+npm install -D typescript5@npm:typescript@5.9.3
 npx stateprint explore tests/profile.spec.ts
 ```
 

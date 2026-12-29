@@ -77,11 +77,11 @@ npx playwright test profile.stateprint.spec.ts --workers=1
   copies that awaited call into a finally block. Keep its inputs available
   before the fills. Prefer teardown in fixtures.
 
-### Editing a checkbox and a text field (development version)
+### Editing a checkbox and a text field
 
-Run the CLI from a local build to try the extensions before the next
-npm release. The published 0.3.0 CLI expects two consecutive text fills
-and a save click. It has no `--ready` or `--reopen` option.
+Stateprint 0.3.0 expects two consecutive text fills followed by a save click.
+[Install 0.4.0 or later](../README.md#installation) for the patterns in this section,
+`--ready` and `--reopen`.
 
 ```ts
 const notify = page.getByRole('checkbox', { name: 'Notify me' });

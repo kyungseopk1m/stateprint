@@ -1,8 +1,7 @@
 # Find edits in a Playwright run
 
-The experimental reporter is available on `main`. It is not in the npm release
-0.3.0. Run `npm ci && npm pack` in a Stateprint checkout and install the resulting
-tarball as a dev dependency in the project that owns your Playwright tests.
+To try the experimental reporter, [install Stateprint 0.4.0 or later](../README.md#installation)
+in the project that owns your Playwright tests.
 
 Run a small suite against disposable data. The tests still perform their usual
 writes. No changes to the specs, tracing or extra browser actions are needed.

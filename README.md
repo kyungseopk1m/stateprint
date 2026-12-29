@@ -8,6 +8,8 @@ Catch a save that overwrites another field, an import that loses rows,
 or a delete that only partly succeeds. Stateprint checks the data before
 and after one action in your Playwright test.
 
+## Installation
+
 ```sh
 npm install -D stateprint
 ```
@@ -16,14 +18,19 @@ Requires Node.js 22 or later. The assertion library includes TypeScript types an
 For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
 
-## Record a local edit (experimental, unreleased)
+The recorder, reporter, `explore` and `concurrentEdit` require Stateprint 0.4.0 or later.
+If npm still lists 0.3.0, try these unreleased features by running
+`npm ci && npm pack` in a Stateprint checkout. In your Playwright project,
+run `npm install -D /path/to/stateprint-0.4.0.tgz` with the path to that archive.
 
-[Record one save](docs/record.md) to try both edit orders and keep a
+## Record a local edit (experimental)
+
+[Record one save](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md) to try both edit orders and keep a
 regression for a lost update. Use only disposable local data. The recorder
 makes repeated writes and the generated test contains the field values.
-Use a [read-only API helper](docs/record.md#cross-check-a-saved-record)
+Use a [read-only API helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#cross-check-a-saved-record)
 to check for stale browser data. Playwright's HTML report can show field
-values, so use the [replay summary](docs/record.md#share-a-replay-result)
+values, so use the [replay summary](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#share-a-replay-result)
 to share results.
 
 ## Generate a two-tab check (experimental)
@@ -46,25 +53,23 @@ Keep the original test.
 [Supported patterns, cleanup and interpreting failures](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md)
 
 Looking for a test to start with? The [experimental Playwright reporter](https://github.com/kyungseopk1m/stateprint/blob/main/docs/reporter.md)
-on `main` lists candidate edits inside helpers during a normal test run.
-It is not included in npm 0.3.0.
+lists candidate edits inside helpers during a normal test run.
 
-On `main`, [`stateprint explore`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md)
+[`stateprint explore`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md)
 can run a trusted edit against disposable data, try each field pair in both
 save orders and keep a regression for an observed overwrite. Preview is the
 default. The CLI can [reuse a page object and its save method](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#reuse-an-editor-across-tabs).
 If the editor can show cached data, [reuse a Playwright API helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#read-saved-values-through-an-existing-helper)
 to check the saved record. Preview can [suggest a mapping from an existing API assertion](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#find-a-read-in-an-existing-test).
-Review it before choosing `--infer-read`. Execution requires `--run`. This command is also unreleased.
+Review it before choosing `--infer-read`. Execution requires `--run`.
 
 ## Test two edits with your own helpers
 
-Already have a page object or an API reader? On `main`,
+Already have a page object or an API reader?
 [`stateprint.concurrentEdit`](https://github.com/kyungseopk1m/stateprint/blob/main/docs/concurrent-edit.md)
 runs a pair of edits in either order and checks what each tab loaded and what
 the server kept. For two text fields, [reuse your locators and one Save button](https://github.com/kyungseopk1m/stateprint/blob/main/docs/concurrent-edit.md#reuse-two-inputs-and-one-save-button).
 Use `stateprint.editCases` to register four independent tests.
-This API is not included in npm 0.3.0.
 
 ## Add a check to an existing Playwright test
 

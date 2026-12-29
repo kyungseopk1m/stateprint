@@ -5,8 +5,9 @@ One demonstration starts a series of real writes. It can overwrite data, run
 webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
-Install Playwright and a build of Stateprint with the record command in the
-test project. Install Chromium with `npx playwright install chromium`.
+[Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
+Keep your existing Playwright version. For a new project, run
+`npm install -D playwright` and `npx playwright install chromium`.
 
 ```sh
 npx stateprint record http://localhost:3000/profiles/42 --run --write lost.spec.ts

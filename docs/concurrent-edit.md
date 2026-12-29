@@ -1,8 +1,6 @@
 # Check two edits to the same record
 
-Available on `main`. The npm 0.3.0 release does not include this API. To try it,
-run `npm ci && npm pack` in a Stateprint checkout and install the resulting
-tarball as a dev dependency in your Playwright project.
+[Install Stateprint 0.4.0 or later](../README.md#installation) in your Playwright project.
 
 Use this check when two editors are allowed to change different fields of the
 same record. It tests one specific interleaving at a time. Writes happen in a
