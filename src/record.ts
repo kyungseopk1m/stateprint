@@ -1,9 +1,17 @@
 import type { BrowserContext, Page, Request } from 'playwright';
+import { loadStoredRecord } from './stored.js';
 import { concurrentEdit, type EditCase } from './concurrent.js';
 
 type Field = { css: string; before: string; after: string };
 type Capture = { fields: Field[]; button: string };
-type Recording = Capture & { url: string; method: string; path: string; keys: string[] };
+type Recording = Capture & {
+  url: string;
+  method: string;
+  path: string;
+  keys: string[];
+  requiresReader?: boolean;
+};
+type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
 
 export function localUrl(input: string) {
@@ -183,14 +191,46 @@ export class WriteConflict extends Error {
 
 export class RecordingError extends Error {}
 
-async function accepted(request: Request): Promise<boolean | 409 | 412> {
+async function withinLimit<T>(operation: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const response = await Promise.race([
-    request.response(),
+  return Promise.race([
+    operation,
     new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), 8000);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+async function snapshot(context: BrowserContext, url: string, reader: Reader) {
+  localUrl(url);
+  const row = await withinLimit(loadStoredRecord(() => reader(context.request, url))).catch(
+    () => null,
+  );
+  if (row === null) throw new RecordingError('READ_FAILED');
+  const fields = new Map<string, string>();
+  if (row && typeof row === 'object' && !Array.isArray(row)) {
+    for (const key of Object.getOwnPropertyNames(row)) {
+      const value: unknown = Object.getOwnPropertyDescriptor(row, key)?.value;
+      if (typeof value === 'string') fields.set(key, value);
+      if (typeof value === 'number' && Number.isFinite(value)) fields.set(key, String(value));
+    }
+  }
+  if (fields.size < 2) throw new RecordingError('READ_FIELD_MISMATCH');
+  return (keys: string[]) =>
+    keys.map((key) => {
+      const value = fields.get(key);
+      if (value === undefined) throw new RecordingError('READ_FIELD_MISMATCH');
+      return value;
+    });
+}
+
+function verify(values: string[], visible: string[]) {
+  if (values.some((value, i) => value !== visible[i]))
+    throw new RecordingError('Editor and stored values disagree.');
+}
+
+async function accepted(request: Request): Promise<boolean | 409 | 412> {
+  const response = await withinLimit(request.response());
   if (!response || response.fromServiceWorker()) return false;
   const status = response.status();
   if (status === 409 || status === 412) return status;
@@ -207,6 +247,7 @@ export async function capture(
   url: string,
   edit: (page: Page) => Promise<void>,
   open?: Opener,
+  reader?: Reader,
 ): Promise<{ recording: Recording; target: string }> {
   const page = await visit(context, url, open);
   const clicks: Capture[] = [];
@@ -223,6 +264,7 @@ export async function capture(
         writes.push(r);
       }
     });
+    const before = reader && (await snapshot(context, url, reader));
     await edit(page);
     await new Promise((resolve) => setTimeout(resolve, 350));
     const click = clicks[0];
@@ -251,6 +293,11 @@ export async function capture(
       throw new RecordingError('No unique successful write for these fields.');
     if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
     const keys = values.map((value) => payload(req).find(([, v]) => v === value)![0]);
+    if (before)
+      verify(
+        before(keys),
+        click.fields.map((field) => field.before),
+      );
     const fresh = await visit(context, url, open);
     try {
       for (const f of click.fields)
@@ -258,6 +305,10 @@ export async function capture(
           throw new RecordingError('Recorded changes did not persist.');
     } finally {
       await fresh.close();
+    }
+    if (reader) {
+      const after = await snapshot(context, url, reader);
+      verify(after(keys), values);
     }
     if (writes.length !== 1) throw new RecordingError('Multiple writes observed.');
     // The full write URL may carry a token, so keep it out of the saved recording.
@@ -267,6 +318,7 @@ export async function capture(
         fields: click.fields.map(({ css, before, after }) => ({ css, before, after })),
         button: click.button,
         keys,
+        ...(reader && { requiresReader: true }),
         url,
         method: req.method(),
         path: new URL(req.url()).pathname,
@@ -278,18 +330,28 @@ export async function capture(
 }
 
 /** Read which of the recorded values each field holds. Never saves. */
-export async function leftover(context: BrowserContext, r: Recording, open?: Opener) {
-  const page = await visit(context, r.url, open);
+export async function leftover(
+  context: BrowserContext,
+  r: Recording,
+  open?: Opener,
+  reader?: Reader,
+) {
+  if (r.requiresReader && !reader) throw new RecordingError('A read helper is required.');
+  const page = !reader || open ? await visit(context, r.url, open) : undefined;
+  const values: string[] = [];
   try {
-    const states: ('original' | 'demonstrated' | 'changed')[] = [];
-    for (const f of r.fields) {
-      const value = await input(page, f);
-      states.push(value === f.before ? 'original' : value === f.after ? 'demonstrated' : 'changed');
+    if (reader) {
+      const pick = await snapshot(context, r.url, reader);
+      values.push(...pick(r.keys));
+    } else if (page) {
+      for (const f of r.fields) values.push(await input(page, f));
     }
-    return states;
   } finally {
-    await page.close();
+    await page?.close();
   }
+  return r.fields.map((f, i) =>
+    values[i] === f.before ? 'original' : values[i] === f.after ? 'demonstrated' : 'changed',
+  );
 }
 
 export async function replay(
@@ -297,7 +359,9 @@ export async function replay(
   r: Recording,
   scenario: EditCase,
   open?: Opener,
+  reader?: Reader,
 ) {
+  if (r.requiresReader && !reader) throw new RecordingError('A read helper is required.');
   const origin = localUrl(r.url).origin;
   const [a, b] = r.fields;
   if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
@@ -315,10 +379,18 @@ export async function replay(
     a: await input(p, a),
     b: await input(p, b),
   });
+  async function checked(p: Page) {
+    const state = await inspect(p);
+    if (reader) {
+      const stored = await snapshot(context, r.url, reader);
+      verify(stored(r.keys), [state.a, state.b]);
+    }
+    return state;
+  }
   async function read() {
     const p = await load();
     try {
-      return await inspect(p);
+      return await checked(p);
     } finally {
       await p.close();
     }
@@ -352,7 +424,7 @@ export async function replay(
   // Reuse only a disposable record in one of the four known states.
   const p = await load();
   try {
-    const state = await inspect(p);
+    const state = await checked(p);
     if (![a.before, a.after].includes(state.a) || ![b.before, b.after].includes(state.b))
       throw new RecordingError('Unexpected starting values.');
     const changed: [Field, string][] = [];

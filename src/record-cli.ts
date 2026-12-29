@@ -10,11 +10,21 @@ import { ConcurrentEditError, type EditCase } from './concurrent.js';
 function regression(
   recording: Awaited<ReturnType<typeof capture>>['recording'],
   lost: EditCase[],
-  helper: string,
+  driverPath: string,
+  hasOpen: boolean,
 ) {
+  const helpers = [hasOpen && 'open', recording.requiresReader && 'read'].filter(Boolean);
+  const helper = helpers.length
+    ? `import { ${helpers.join(', ')} } from ${JSON.stringify(driverPath)};\n`
+    : '';
+  const args = recording.requiresReader
+    ? `, ${hasOpen ? 'open' : 'undefined'}, read`
+    : hasOpen
+      ? ', open'
+      : '';
   const cases = lost.map(
     (scenario) => `test('lost edit ${scenario}', async ({ context }) => {
-  await replay(context, recording, '${scenario}'${helper ? ', open' : ''});
+  await replay(context, recording, '${scenario}'${args});
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
@@ -94,6 +104,8 @@ export async function record(args: string[]) {
   const driver = v.driver ? await import(pathToFileURL(resolve(v.driver)).href) : undefined;
   if (driver && typeof driver.edit !== 'function')
     throw new Error('Export edit(page) from the driver.');
+  if (driver && 'read' in driver && typeof driver.read !== 'function')
+    throw new Error('Export read(request, url) as a function.');
   const browser = await chromium.launch({ headless: !!driver, handleSIGINT: false });
   let stage = 'setup';
   const cancelled = new Error('Cancelled.');
@@ -121,6 +133,7 @@ export async function record(args: string[]) {
           signal.aborted ? await newContext() : context,
           captured.recording,
           driver?.open,
+          driver?.read,
         );
     } catch {
       // Keep the result. The missing values are reported below.
@@ -130,7 +143,9 @@ export async function record(args: string[]) {
       text += '\nInterrupted during the final read.';
       report = { ...report, status: 'interrupted' };
     }
+    if (driver?.read) report = { ...report, readSource: 'helper' };
     if (v.json) return console.log(JSON.stringify({ ...report, left }));
+    if (driver?.read) console.log('Read source: driver helper');
     console.log(text);
     console.log(
       left
@@ -154,6 +169,7 @@ export async function record(args: string[]) {
           if (done === null) throw cancelled;
         }),
       driver?.open,
+      driver?.read,
     );
     const { recording } = captured;
     if (!driver) {
@@ -167,7 +183,7 @@ export async function record(args: string[]) {
         const scenario = `${mode}:${side}` as const;
         stage = scenario;
         try {
-          await replay(context, recording, scenario, driver?.open);
+          await replay(context, recording, scenario, driver?.open, driver?.read);
           results.push({ scenario, outcome: 'preserved' });
         } catch (e) {
           if (!(e instanceof ConcurrentEditError && e.code === 'OVERWRITTEN' && mode === 'stale'))
@@ -180,14 +196,10 @@ export async function record(args: string[]) {
     stage = 'write';
     let writeFailed = false;
     if (v.write && lost.length) {
-      const helper = driver?.open
-        ? 'import { open } from ' +
-          JSON.stringify(
-            './' + relative(dirname(resolve(v.write)), resolve(v.driver!)).replaceAll('\\', '/'),
-          ) +
-          ';\n'
+      const path = v.driver
+        ? './' + relative(dirname(resolve(v.write)), resolve(v.driver)).replaceAll('\\', '/')
         : '';
-      const spec = regression(recording, lost, helper);
+      const spec = regression(recording, lost, path, !!driver?.open);
       try {
         writeFileSync(v.write, spec, { flag: 'wx', mode: 0o600 });
       } catch {

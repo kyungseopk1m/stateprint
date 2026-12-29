@@ -1,3 +1,18 @@
+export async function loadStoredRecord(load: () => unknown) {
+  let row: unknown;
+  try {
+    row = await load();
+    if (row && typeof row === 'object' && 'ok' in row && typeof row.ok === 'function') {
+      if (!row.ok() || !('json' in row) || typeof row.json !== 'function') throw new Error();
+      row = await row.json();
+    }
+  } catch {
+    // Do not surface the URL, response body or a helper's assertion details.
+    throw new Error('READ_FAILED');
+  }
+  return row;
+}
+
 /** Map a JSON result or Playwright APIResponse to one pair of editor values. */
 export function storedPairReader(
   load: () => unknown,
@@ -13,17 +28,7 @@ export function storedPairReader(
     throw new Error('READ_ID_MISMATCH');
 
   return async () => {
-    let row: unknown;
-    try {
-      row = await load();
-      if (row && typeof row === 'object' && 'ok' in row && typeof row.ok === 'function') {
-        if (!row.ok() || !('json' in row) || typeof row.json !== 'function') throw new Error();
-        row = await row.json();
-      }
-    } catch {
-      // Do not surface the URL, response body or a helper's assertion details.
-      throw new Error('READ_FAILED');
-    }
+    const row = await loadStoredRecord(load);
 
     function pick(path: string) {
       let current = row;

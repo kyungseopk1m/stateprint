@@ -54,11 +54,40 @@ for a reliable ready marker. Stateprint waits briefly for blank fields, but
 a placeholder value can appear before the real data. The generated spec imports that opener from the driver.
 Keep the module free of top-level side effects.
 
+## Cross-check a saved record
+
+A fresh tab can still load a stale value from local storage. If you have a
+read-only Playwright helper, export `read(request, url)` from the same driver.
+For a single profile at `/profile`, this can be the whole addition.
+
+```js
+export async function read(request, url) {
+  return request.get(new URL('/profile', url).href);
+}
+```
+
+The request context shares the browser's cookies. The URL is the editor URL.
+Return a successful Playwright APIResponse with a JSON object or the object
+itself. Use the exact top-level keys sent by the save request. Values must
+be strings or finite numbers, which are compared as strings. For nested data,
+return a flat object from your helper. Check the record ID and application
+errors yourself. Never write or reuse a cached result in this function.
+
+Stateprint reads before the demonstration. A failed read stops the driver
+before it edits. Stateprint only learns the field keys from the save request,
+so a stale starting value can be caught **after one real save**. It checks
+both the original and saved values, then checks again before each reset
+and on fresh reads during replay. If the values disagree,
+it stops with `inconclusive` and does not generate a regression. A failed read
+or an eight-second timeout gives `READ_FAILED`. Missing or unsupported fields
+give `READ_FIELD_MISMATCH`. JSON includes `readSource: "helper"` when enabled.
+Generated tests import the same helper. Keep the driver with the test.
+
 ## Check what is left
 
 Stateprint **does not restore the record**, because a restoring save could
-overwrite a change made by someone else. It opens the editor once more
-without saving and lists each field as
+overwrite a change made by someone else. It reads once more using the helper if supplied,
+or a fresh editor otherwise, and lists each field as
 
 - `original`, the value before your demonstration
 - `demonstrated`, the value you saved

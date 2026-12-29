@@ -364,6 +364,122 @@ const edit = `export async function edit(page) {
   await page.getByText('Profile saved').waitFor();
 }`;
 
+const read = `export async function read(request, url) {
+  return request.get(new URL('/profile', url).href);
+}`;
+
+const cached = `export async function open(page) {
+  await page.evaluate(() => {
+    const inputs = [...document.querySelectorAll('input')];
+    const row = JSON.parse(localStorage.getItem('profile'));
+    if (row) for (const input of inputs) input.value = input.defaultValue = row[input.name];
+    document.querySelector('button').addEventListener('click', () => {
+      const snapshot = Object.fromEntries(inputs.map(input => [input.name, input.value]));
+      localStorage.setItem('profile', JSON.stringify(snapshot));
+    });
+  });
+}`;
+
+async function recordWith(t, mode, helpers) {
+  const server = await startProfile(mode);
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => {
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  writeFileSync(join(cwd, 'driver.mjs'), [edit, helpers].join('\n'));
+  const args = ['--driver', 'driver.mjs', '--run', '--json', '--write', 'lost.spec.ts'];
+  const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
+  assert.doesNotMatch(r.stdout + r.stderr, /Ada|York|Lee|London|private/);
+  return {
+    cwd,
+    server,
+    code: r.code,
+    result: JSON.parse(r.stdout),
+    spec: join(cwd, 'lost.spec.ts'),
+  };
+}
+
+test('checks the server before trusting an older cached editor', async (t) => {
+  const before = await recordWith(t, 'patch', cached);
+  assert.equal(before.code, 3);
+  assert.ok(existsSync(before.spec));
+  const after = await recordWith(t, 'patch', cached + read);
+  assert.equal(after.code, 2);
+  assert.equal(after.result.readSource, 'helper');
+  assert.equal(after.result.status, 'inconclusive');
+  assert.equal(after.result.stage, 'stale:first');
+  assert.equal(after.result.reason, 'Editor and stored values disagree.');
+  assert.deepEqual(after.result.left, ['original', 'original']);
+  assert.equal(after.server.writes.length, 6);
+  assert.ok(!existsSync(after.spec));
+  for (const { server } of [before, after]) {
+    const response = await fetch(server.baseURL + '/profile');
+    assert.deepEqual(await response.json(), { name: 'Lee', city: 'London' });
+  }
+});
+
+test('keeps the API helper in a generated regression and fails closed if it disappears', async (t) => {
+  const open = 'export async function open(page) { await page.getByLabel("Name").waitFor(); }';
+  const { cwd, server, code, result, spec } = await recordWith(t, 'full', open + read);
+  assert.equal(code, 3);
+  assert.equal(result.readSource, 'helper');
+  assert.match(readFileSync(spec, 'utf8'), /import \{ open, read \} from/);
+  const args = [
+    resolve('node_modules/playwright/cli.js'),
+    'test',
+    'lost.spec.ts',
+    '--workers=1',
+    '--reporter=json',
+  ];
+  const replay = await run(cwd, ...args);
+  assert.equal(replay.code, 1);
+  const data = JSON.parse(replay.stdout);
+  assert.equal(data.stats.unexpected, 2);
+  for (const spec of data.suites[0].specs)
+    assert.match(spec.tests[0].results[0].error.message, /OVERWRITTEN/);
+  const writes = server.writes.length;
+  writeFileSync(join(cwd, 'driver.mjs'), open + 'export const read = undefined;');
+  const missing = await run(cwd, ...args);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stdout, /read helper is required/);
+  assert.equal(server.writes.length, writes);
+});
+
+test('never replays a stale original value from the first editor', async (t) => {
+  const open = `export async function open(page) {
+    await page.getByLabel('Name').evaluate(input => {
+      if (input.value === 'Lee') input.value = input.defaultValue = 'Outdated';
+    });
+  }`;
+  const { code, result, server, spec } = await recordWith(t, 'full', open + read);
+  assert.equal(code, 2);
+  assert.equal(result.stage, 'record');
+  assert.equal(result.reason, 'Editor and stored values disagree.');
+  assert.equal(server.writes.length, 1);
+  assert.deepEqual(server.writes[0], { name: 'Ada', city: 'York' });
+  assert.ok(!existsSync(spec));
+});
+
+test('stops before replay on failed or incomplete reads', async (t) => {
+  for (const [body, reason, writes = 0] of [
+    ["throw new Error('private')", 'READ_FAILED'],
+    ['return new Promise(() => {})', 'READ_FAILED'],
+    ["return request.get(new URL('/missing', url).href)", 'READ_FAILED'],
+    ["return {name: 'Ada'}", 'READ_FIELD_MISMATCH'],
+    ["return {name: 'Ada', city: 'private'}", 'Editor and stored values disagree.', 1],
+    ["return {name: 'Lee', city: 'London'}", 'Editor and stored values disagree.', 1],
+  ]) {
+    const helper = `export async function read(request, url) { ${body} }`;
+    const { code, result, server, spec } = await recordWith(t, 'patch', helper);
+    assert.equal(code, 2);
+    assert.equal(result.stage, 'record');
+    assert.equal(result.reason, reason);
+    assert.equal(server.writes.length, writes);
+    assert.ok(!existsSync(spec));
+  }
+});
+
 for (const [phase, writes] of [
   ['first-save', 1],
   ['reset', 3],
@@ -422,37 +538,47 @@ test('reads the record again after a save gets no response', async (t) => {
   assert.doesNotMatch(r.stdout, /Ada|York|Lee|London/);
 });
 
-test(
-  'reports what is left after an interrupt',
-  { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
-  async (t) => {
-    const server = await startProfile('full');
-    const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
-    t.after(() => {
-      server.close();
-      rmSync(cwd, { recursive: true, force: true });
-    });
-    writeFileSync(join(cwd, 'driver.mjs'), edit);
-    const child = fork(
-      resolve('dist/cli.js'),
-      ['record', server.baseURL, '--driver', 'driver.mjs', '--run', '--json'],
-      { cwd, silent: true, timeout: 30000, killSignal: 'SIGKILL' },
-    );
-    let stdout = '';
-    child.stdout.on('data', (chunk) => (stdout += chunk));
-    const closed = new Promise((done) => child.on('close', done));
-    while (server.writes.length < 2 && child.exitCode === null && child.signalCode === null)
-      await new Promise((done) => setTimeout(done, 10));
-    child.kill('SIGINT');
-    assert.equal(await closed, 130, stdout);
-    assert.equal(server.writes.length, 2);
-    assert.deepEqual(JSON.parse(stdout), {
-      status: 'interrupted',
-      stage: 'serial:first',
-      left: ['original', 'demonstrated'],
-    });
-  },
-);
+for (const withReader of [false, true])
+  test(
+    'reports what is left after an interrupt with ' + (withReader ? 'a helper' : 'a fresh editor'),
+    { skip: process.platform === 'win32' && 'Windows cannot send SIGINT to a child' },
+    async (t) => {
+      const server = await startProfile('full');
+      const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+      t.after(() => {
+        server.close();
+        rmSync(cwd, { recursive: true, force: true });
+      });
+      const auth = `export async function open(page) {
+      await page.context().addCookies([{ name: 'fixture', value: 'ready', url: page.url() }]);
+    }
+    export async function read(request, url) {
+      const state = await request.storageState();
+      if (!state.cookies.some(c => c.name === 'fixture')) throw new Error('No session.');
+      return request.get(new URL('/profile', url).href);
+    }`;
+      writeFileSync(join(cwd, 'driver.mjs'), withReader ? auth + edit : edit);
+      const child = fork(
+        resolve('dist/cli.js'),
+        ['record', server.baseURL, '--driver', 'driver.mjs', '--run', '--json'],
+        { cwd, silent: true, timeout: 30000, killSignal: 'SIGKILL' },
+      );
+      let stdout = '';
+      child.stdout.on('data', (chunk) => (stdout += chunk));
+      const closed = new Promise((done) => child.on('close', done));
+      while (server.writes.length < 2 && child.exitCode === null && child.signalCode === null)
+        await new Promise((done) => setTimeout(done, 10));
+      child.kill('SIGINT');
+      assert.equal(await closed, 130, stdout);
+      assert.equal(server.writes.length, 2);
+      assert.deepEqual(JSON.parse(stdout), {
+        status: 'interrupted',
+        stage: 'serial:first',
+        ...(withReader && { readSource: 'helper' }),
+        left: ['original', 'demonstrated'],
+      });
+    },
+  );
 
 test(
   'keeps an interrupt during the final read',
