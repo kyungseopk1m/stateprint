@@ -38,6 +38,40 @@ Never record secrets or personal data. The optional new spec includes the URL,
 write path, field names, selectors and **both old and new values** in plain
 text. Review it locally. The CLI does not copy browser state into the spec.
 
+## Edit by hand with existing helpers
+
+On `main` (unreleased), pass `--helpers` to open a dialog or cross-check
+the saved record without scripting the edit. For example, an existing
+module might export both functions. Either one is enough.
+
+```js
+// profile.mjs
+export async function open(page) {
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await page.getByLabel('Name').waitFor();
+}
+
+export async function read(request, url) {
+  return request.get(new URL('/api/profile', url).href);
+}
+```
+
+```sh
+npx stateprint record http://localhost:3000/profile --helpers profile.mjs --run --write tests/lost.spec.ts
+```
+
+Use a trusted JavaScript module (`.mjs` for ESM). Importing it runs its top-level code. Stateprint
+calls `open` after each navigation and uses [read](#cross-check-a-saved-record)
+to check the same record. Neither function should save. Even if the module
+exports `edit`, you still edit in Chromium and confirm replay in the terminal.
+Choose either `--helpers` or `--driver`. Keep the module with the generated test.
+
+If a stale save reverts a field, the terminal names both fields.
+For example, `Saving "city" from a stale tab reverted "name".` means
+the name was saved first and the older tab undid it while saving the city.
+The JSON report uses `stale:first` for this order if you edited the name first
+during the demonstration. It omits field names and values.
+
 ## Repeat the demonstration in CI
 
 ```js

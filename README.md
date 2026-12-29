@@ -30,7 +30,8 @@ to check for stale browser data. Playwright's HTML report can show field
 values, so use the [replay summary](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#share-a-replay-result)
 to share results.
 
-On `main` (unreleased), the recorder rechecks a suspected overwrite after both editing tabs close.
+On `main` (unreleased), [reuse an existing opener or read helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#edit-by-hand-with-existing-helpers)
+while you edit by hand. The recorder rechecks a suspected overwrite after both editing tabs close.
 
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.

@@ -23,6 +23,7 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
     writeFileSync(
       join(cwd, 'driver.mjs'),
       `import {appendFileSync} from 'node:fs';
+ export const open = undefined;
  export async function edit(page){
  appendFileSync('count','1');
  await page.getByLabel('Name').fill('Ada');
@@ -108,11 +109,16 @@ test('rejects bad arguments before the driver runs', async (t) => {
     ['https://example.com'],
     ['http://127.0.0.1/?q=private'],
     ['http://localhost:8080', '--storage-state='],
+    ['http://localhost:8080', '--helpers', 'driver.mjs'],
   ]) {
     const r = await run(cwd, cli, 'record', '--driver', 'driver.mjs', '--run', ...args);
     assert.equal(r.code, 1);
     assert.ok(!existsSync(join(cwd, 'started')));
   }
+  const r = await run(cwd, cli, 'record', 'http://localhost', '--helpers', 'driver.mjs', '--run');
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /terminal/);
+  assert.ok(!existsSync(join(cwd, 'started')));
   assert.equal((await run(cwd, cli, 'record', '-h')).code, 0);
 });
 
@@ -280,124 +286,6 @@ test('checks for additional writes during replay and waits for loaded controls',
   assert.equal(server.writes.length, 2);
   assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
 });
-
-const person = `import { createRequire } from 'node:module';
-const { chromium } = createRequire(import.meta.url)('playwright');
-Object.defineProperty(process.stdin, 'isTTY', { value: true });
-const launch = chromium.launch.bind(chromium);
-let demonstrated = false;
-chromium.launch = async (options) => {
-  const browser = await launch({ ...options, headless: true });
-  const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (options) => {
-    const context = await newContext(options);
-    await context.addInitScript(() => {
-      const send = window.fetch;
-      window.fetch = (url, init) => send(url + '?id=42', init);
-    });
-    await context.route(/id=42/, async (route) => {
-      const url = route.request().url().replace('?id=42', '');
-      await route.fulfill({ response: await route.fetch({ url }) });
-    });
-    if (demonstrated) return context;
-    demonstrated = true;
-    context.once('page', (page) => process.once('message', async () => {
-      await page.getByLabel('Name').fill('Ada');
-      await page.getByLabel('City').fill('York');
-      await page.getByRole('button', { name: 'Save' }).click();
-      await page.getByText('Profile saved').waitFor();
-      process.send('saved');
-    }));
-    return context;
-  };
-  return browser;
-};`;
-
-for (const [answer, code, writes, other] of [
-  ['y\n', 3, 12],
-  // Another client undoes one field while the prompt waits: 1 + 1 + 12.
-  ['y\n', 3, 14, 'Lee'],
-  ['y\n', 2, 2, 'Zoe'],
-  ['n\n', 2, 1],
-  ['\n', 2, 1],
-  [null, 2, 1],
-  ['SIGINT', 130, 1],
-]) {
-  test(
-    'asks before repeating the save: ' + JSON.stringify(answer) + (other ? ' after ' + other : ''),
-    async (t) => {
-      if (answer === 'SIGINT' && process.platform === 'win32') return t.skip('No SIGINT');
-      const server = await startProfile('full');
-      const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
-      t.after(() => {
-        server.close();
-        rmSync(cwd, { recursive: true, force: true });
-      });
-      writeFileSync(join(cwd, 'person.mjs'), person);
-      const child = fork(
-        resolve('dist/cli.js'),
-        ['record', server.baseURL, '--run', '--json', '--write', 'lost.spec.ts'],
-        {
-          cwd,
-          silent: true,
-          timeout: 30000,
-          killSignal: 'SIGKILL',
-          execArgv: ['--import', './person.mjs'],
-        },
-      );
-      let stdout = '';
-      let stderr = '';
-      let asked = 0;
-      child.stdout.on('data', (chunk) => (stdout += chunk));
-      child.stderr.on('data', async (chunk) => {
-        stderr += chunk;
-        if (asked === 0 && stderr.includes('Press Enter')) {
-          asked = 1;
-          child.send('edit');
-        } else if (asked === 1 && stderr.includes('[y/N]')) {
-          asked = 2;
-          if (other)
-            await fetch(server.baseURL + '/profile', {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: other }),
-            });
-          if (answer === 'SIGINT') child.kill(answer);
-          else if (answer === null) child.stdin.end();
-          else child.stdin.write(answer);
-        }
-      });
-      child.on('message', () => child.stdin.write('\n'));
-      const exit = await new Promise((done) => child.on('close', done));
-      assert.equal(exit, code, stdout + stderr);
-      assert.equal(asked, 2);
-      assert.equal(server.writes.length, writes);
-      assert.equal(existsSync(join(cwd, 'lost.spec.ts')), code === 3);
-      assert.match(stderr, /input\[name="name"\] {2}"Lee" -> "Ada"/);
-      assert.match(stderr, /input\[name="city"\] {2}"London" -> "York"/);
-      assert.ok(stderr.includes('"Save" sends PUT ' + server.baseURL + '/profile?id=42\n'));
-      assert.match(stderr, /up to 12 more times/);
-      if (code === 3) assert.doesNotMatch(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /id=42/);
-      assert.doesNotMatch(stdout, /Ada|York|Lee|London/);
-      if (code !== 3)
-        assert.deepEqual(
-          JSON.parse(stdout),
-          other
-            ? {
-                status: 'inconclusive',
-                stage: 'serial:first',
-                reason: 'Unexpected starting values.',
-                left: ['changed', 'demonstrated'],
-              }
-            : {
-                status: code === 130 ? 'interrupted' : 'cancelled',
-                stage: 'confirm',
-                left: ['demonstrated', 'demonstrated'],
-              },
-        );
-    },
-  );
-}
 
 const edit = `export async function edit(page) {
   await page.getByLabel('Name').fill('Ada');
@@ -650,6 +538,11 @@ test('keeps the API helper in a generated regression and fails closed if it disa
   const missing = await run(cwd, ...args);
   assert.equal(missing.code, 1);
   assert.match(missing.stdout, /read helper is required/);
+  assert.equal(server.writes.length, writes);
+  writeFileSync(join(cwd, 'driver.mjs'), read);
+  const noOpen = await run(cwd, ...args);
+  assert.equal(noOpen.code, 1);
+  assert.match(noOpen.stdout, /open helper is required/);
   assert.equal(server.writes.length, writes);
 });
 

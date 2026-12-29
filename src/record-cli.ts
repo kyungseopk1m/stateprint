@@ -22,6 +22,9 @@ function regression(
   const esm = driverPath.endsWith('.mjs');
   const imports = helpers && !esm ? `import { ${helpers} } from ${driver};\n` : '';
   const load = helpers && esm ? `  const { ${helpers} } = await import(${driver});\n` : '';
+  const guard = hasOpen
+    ? "  if (typeof open !== 'function') throw new Error('An open helper is required.');\n"
+    : '';
   const args = recording.requiresReader
     ? `, ${hasOpen ? 'open' : 'undefined'}, read`
     : hasOpen
@@ -29,7 +32,7 @@ function regression(
       : '';
   const cases = lost.map(
     (scenario) => `test('lost edit ${scenario}', async ({ context }) => {
-${load}  await replay(context, recording, '${scenario}'${args});
+${load}${guard}  await replay(context, recording, '${scenario}'${args});
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
@@ -43,12 +46,13 @@ ${cases.join('\n\n')}
 `;
 }
 
-async function ask(prompt: string, signal: AbortSignal) {
+async function ask(prompt: string, interrupt: AbortController) {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     return await new Promise<string | null>((done) => {
       rl.once('close', () => done(null));
-      rl.question(prompt, { signal }).then(done, () => done(null));
+      rl.once('SIGINT', () => interrupt.abort());
+      rl.question(prompt, { signal: interrupt.signal }).then(done, () => done(null));
     });
   } finally {
     rl.close();
@@ -78,6 +82,7 @@ export async function record(args: string[]) {
       write: { type: 'string' },
       json: { type: 'boolean' },
       driver: { type: 'string' },
+      helpers: { type: 'string' },
       'storage-state': { type: 'string' },
       'block-service-workers': { type: 'boolean' },
       'ignore-https-errors': { type: 'boolean' },
@@ -86,7 +91,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--driver file.mjs] [--storage-state file] [--block-service-workers] [--write lost.spec.ts] [--json]\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
     );
     return;
   }
@@ -94,7 +99,9 @@ export async function record(args: string[]) {
     throw new Error('Use record <loopback-url> --run with disposable data.');
   if (Object.values(v).some((value) => typeof value === 'string' && !value.trim()))
     throw new Error('Options require non-empty values.');
-  if (!v.driver && !process.stdin.isTTY) throw new Error('Use a terminal or provide --driver.');
+  if (v.driver && v.helpers) throw new Error('Choose either --helpers or --driver.');
+  if (!v.driver && !process.stdin.isTTY)
+    throw new Error('Use a terminal for interactive recording or provide --driver for automation.');
   const url = localUrl(positionals[0]!).href;
   if (v.write !== undefined && (!v.write.endsWith('.spec.ts') || existsSync(v.write)))
     throw new Error('Choose a new .spec.ts path.');
@@ -106,12 +113,17 @@ export async function record(args: string[]) {
   }
   const local = createRequire(resolve('package.json'));
   const { chromium } = local('playwright') as typeof import('playwright');
-  const driver = v.driver ? await import(pathToFileURL(resolve(v.driver)).href) : undefined;
-  if (driver && typeof driver.edit !== 'function')
-    throw new Error('Export edit(page) from the driver.');
+  const file = v.driver ?? v.helpers;
+  const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
+  const edit = v.driver ? driver.edit : undefined;
+  if (v.driver && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
+  if (driver?.open != null && typeof driver.open !== 'function')
+    throw new Error('Export open(page) as a function.');
   if (driver && 'read' in driver && typeof driver.read !== 'function')
     throw new Error('Export read(request, url) as a function.');
-  const browser = await chromium.launch({ headless: !!driver, handleSIGINT: false });
+  if (v.helpers && !driver.open && !driver.read)
+    throw new Error('Export open(page) or read(request, url) for --helpers.');
+  const browser = await chromium.launch({ headless: !!edit, handleSIGINT: false });
   let stage = 'setup';
   const cancelled = new Error('Cancelled.');
   const blockWorkers = !!v['block-service-workers'];
@@ -126,8 +138,10 @@ export async function record(args: string[]) {
   const interrupt = new AbortController();
   const { signal } = interrupt;
   // Closing the context stops further saves. A second Ctrl+C exits at once.
-  process.once('SIGINT', () => {
-    interrupt.abort();
+  const stop = () => interrupt.abort();
+  process.once('SIGINT', stop);
+  signal.addEventListener('abort', () => {
+    process.off('SIGINT', stop);
     (context ?? browser).close().catch(() => {});
   });
   async function finish(text: string, report: object) {
@@ -156,7 +170,7 @@ export async function record(args: string[]) {
     if (blockWorkers) console.log('Service workers blocked');
     if (captured?.recording.matchedBy === 'response')
       console.log('Matched fields in the save response');
-    if (driver?.read) console.log('Read source: driver helper');
+    if (driver?.read) console.log(v.helpers ? 'Read source: helper' : 'Read source: driver helper');
     console.log(text);
     console.log(
       left
@@ -171,11 +185,11 @@ export async function record(args: string[]) {
     captured = await capture(
       context,
       url,
-      driver?.edit ??
+      edit ??
         (async () => {
           const done = await ask(
             'Change two text fields and save once. Press Enter here after the save completes. ',
-            signal,
+            interrupt,
           );
           if (done === null) throw cancelled;
         }),
@@ -183,9 +197,9 @@ export async function record(args: string[]) {
       driver?.read,
     );
     const { recording } = captured;
-    if (!driver) {
+    if (!edit) {
       stage = 'confirm';
-      if (!/^y(es)?$/i.test((await ask(summary(captured), signal))?.trim() ?? '')) throw cancelled;
+      if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
     }
     const lost: EditCase[] = [];
     const results = [];
@@ -219,8 +233,8 @@ export async function record(args: string[]) {
     stage = 'write';
     let writeFailed = false;
     if (v.write && lost.length) {
-      const path = v.driver
-        ? './' + relative(dirname(resolve(v.write)), resolve(v.driver)).replaceAll('\\', '/')
+      const path = file
+        ? './' + relative(dirname(resolve(v.write)), resolve(file)).replaceAll('\\', '/')
         : '';
       const spec = regression(recording, lost, path, !!driver?.open, blockWorkers);
       try {
@@ -232,7 +246,19 @@ export async function record(args: string[]) {
     }
     const status = lost.length ? 'possible-overwrite' : 'preserved';
     process.exitCode = writeFailed ? 1 : lost.length ? 3 : 0;
-    await finish(status + ' (' + recording.method + ')', {
+    const lines = [status + ' (' + recording.method + ')'];
+    for (const result of results) {
+      if (!result.scenario.startsWith('stale:')) continue;
+      const first = result.scenario === 'stale:first' ? 0 : 1;
+      const earlier = JSON.stringify(recording.keys[first]);
+      const later = JSON.stringify(recording.keys[1 - first]);
+      const retry = result.retriedAfter
+        ? ' after the app retried (HTTP ' + result.retriedAfter + ')'
+        : '';
+      const outcome = result.outcome === 'overwritten' ? 'reverted ' + earlier : 'kept ' + earlier;
+      lines.push('  Saving ' + later + ' from a stale tab ' + outcome + retry + '.');
+    }
+    await finish(lines.join('\n'), {
       status,
       method: recording.method,
       results,
@@ -260,6 +286,7 @@ export async function record(args: string[]) {
           : 'Could not verify this step.';
     await finish(stage + ' ' + reason + slow, { status: 'inconclusive', stage, reason });
   } finally {
+    process.off('SIGINT', stop);
     await browser.close();
   }
 }
