@@ -123,15 +123,27 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  for (const mode of [
-    'retry',
-    'extra',
-    'sensitive',
-    'conflict',
-    'extra-conflict',
-    'driver',
-    'hang',
-  ]) {
+  const reasons = {
+    retry: /Multiple writes/,
+    extra: /Multiple writes/,
+    sensitive: /identifiable/,
+    'private-name': /identifiable/,
+    userPin: /identifiable/,
+    userPINCode: /identifiable/,
+    OTPCode: /identifiable/,
+    ccNumber: /identifiable/,
+    cc: /identifiable/,
+    'private-card': /identifiable/,
+    'private-test-id': /identifiable/,
+    conflict: /conflict/,
+    'extra-conflict': /Multiple writes/,
+    driver: /^Could not verify this step\.$/,
+    autosave: /before a button click/,
+    link: /without a recognized button click/,
+    'no-write': /No same-origin HTTP write/,
+    hang: /unique successful/,
+  };
+  for (const [mode, reason] of Object.entries(reasons)) {
     const path = join(cwd, 'driver.mjs');
     writeFileSync(
       path,
@@ -152,11 +164,29 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
    });
  }
  if(mode==='sensitive')await page.locator('[name=city]').evaluate(el=>el.setAttribute('aria-label','user_pin'));
+ if(mode==='private-name')await page.locator('[name=city]').evaluate(el=>el.dataset.name='apiKey');
+ if(['userPin','userPINCode','OTPCode','ccNumber','cc'].includes(mode))
+   await page.locator('[name=city]').evaluate((el,name)=>el.dataset.name=name,mode);
+ if(mode==='private-card')await page.locator('[name=city]').evaluate(el=>el.dataset.testid='billing_cc-number');
+ if(mode==='private-test-id')await page.locator('[name=city]').evaluate(el=>el.dataset.testid='password');
+ if(mode==='no-write')await page.locator('button').evaluate(el=>el.onclick=null);
  if(mode==='driver')throw new Error('Write failed: private data');
  if(mode.startsWith('extra'))await page.locator('button').evaluate(el=>el.addEventListener('click',()=>setTimeout(()=>fetch('/extra',{method:'POST'}),200)));
  if(mode.endsWith('conflict')||mode==='hang')await page.route('**/profile',route=> mode==='hang'?undefined:route.fulfill({status:409,body:'{}'}));
  await page.locator('[name=name]').fill('Ada'+mode);
  await page.locator('[name=city]').fill('York'+mode);
+ if(mode==='autosave')await page.evaluate(()=>fetch('/private',{method:'POST'}).then(()=>{}));
+ if(mode==='link'){
+   await page.locator('button').evaluate(btn=>{
+     const link = document.createElement('a');
+     link.textContent='Save';
+     link.href='#';
+     link.onclick=btn.onclick;
+     btn.replaceWith(link);
+   });
+   await page.getByRole('link').click();
+   return;
+ }
  await page.getByRole('button').click();
  }`,
     );
@@ -179,16 +209,8 @@ test('stops on ambiguous, sensitive, rejected or unacknowledged writes', async (
     assert.equal(result.httpStatus, mode === 'conflict' ? 409 : undefined);
     assert.equal(result.phase, mode === 'conflict' ? 'demonstration' : undefined);
     assert.doesNotMatch(r.stdout, /Ada|York|private data/);
-    if (mode === 'driver') assert.equal(result.reason, 'Could not verify this step.');
-    else
-      assert.match(
-        result.reason,
-        mode === 'conflict'
-          ? /conflict/
-          : mode === 'sensitive'
-            ? /identifiable/
-            : /unique successful/,
-      );
+    assert.match(result.reason, reason);
+    assert.doesNotMatch(r.stdout, /apiKey|password|private|127\.0\.0\.1/);
     assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
   }
 });

@@ -12,7 +12,7 @@ async function editor(t, mode, { conflictAt, fixedResponse } = {}) {
     if (req.method === 'GET') {
       res.setHeader('Content-Type', 'text/html');
       return res.end(`<form method="post" enctype="${mode}">
-        <input data-testid="heading" name="title" value="${row.title}">
+        <input data-testid="heading" data-name="acc-title" name="title" value="${row.title}">
         <textarea name="notes">${row.notes}</textarea>
         <button>Save</button></form>`);
     }
@@ -50,6 +50,7 @@ for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded'])
   test('matches multiline fields across capture and replay in ' + type, async (t) => {
     const { context, url, edit, read } = await editor(t, type);
     const { recording } = await capture(context, url, edit, undefined, read);
+    assert.equal(recording.fields[0].css, 'input[name="title"]');
     assert.deepEqual(recording.keys, ['title', 'notes']);
     await replay(context, recording, 'serial:first', undefined, read);
     assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
@@ -152,3 +153,36 @@ for (const body of [undefined, '{}']) {
     },
   );
 }
+
+test('reuses unique data-name selectors when the editor has no native field names', async (t) => {
+  const { context, url, read } = await editor(t, 'json');
+  const open = (page) =>
+    page.locator('form').evaluate((form) => {
+      const fields = [...form.querySelectorAll('input,textarea')];
+      for (const field of fields) {
+        field.dataset.name = field.name;
+        field.removeAttribute('name');
+        field.removeAttribute('data-testid');
+      }
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        const row = Object.fromEntries(fields.map((f) => [f.dataset.name, f.value]));
+        fetch('/', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(row),
+        });
+      };
+    });
+  const edit = async (page) => {
+    await page.locator('input').fill('Final');
+    await page.locator('textarea').fill('New notes');
+    await page.getByRole('button').click();
+  };
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.deepEqual(
+    recording.fields.map((field) => field.css),
+    ['input[data-name="title"]', 'textarea[data-name="notes"]'],
+  );
+  await assert.rejects(replay(context, recording, 'stale:first', open, read), /OVERWRITTEN/);
+});

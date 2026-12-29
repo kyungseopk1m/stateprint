@@ -186,8 +186,16 @@ app with service workers blocked.
 
 ## Supported editors
 
-The recorder needs unique, stable controls and one button whose name starts
-with Save, Update, Apply or Submit. It matches both values in one same-origin
+The recorder needs one button whose name starts with Save, Update, Apply
+or Submit. For each input or textarea it uses the first unique selector
+from `name`, `data-testid`, `placeholder`, `aria-label`, `id` and `data-name`.
+The selector must still identify the same control when the editor reopens.
+Stateprint checks labels and attributes for signs of sensitive data before
+it picks a selector. It skips ambiguous markers such as a standalone
+`CC` even on an email form. This check cannot identify every sensitive
+field. Use synthetic values only.
+
+It matches both values in one same-origin
 POST, PUT or PATCH with top-level JSON strings, URL-encoded fields or a
 multipart form without file uploads. For these forms, CRLF in submitted
 and stored values compares equal to LF in the editor. Stateprint accepts
@@ -200,3 +208,10 @@ during setup or in the fresh tab used to verify the demonstration. Replay
 waits 350 ms after the response and watches open editors through the fresh
 read. If that read matches, it checks again after 250 ms. Writes delayed
 beyond observation can still escape detection.
+
+If recording stops, check the record before trying again. An early write
+can come from autosave or a background task. If no HTTP write was observed,
+check whether the editor uses a different origin, sends a WebSocket
+message or saves after a delay. Multiple writes can include retries.
+Stateprint cannot tell which request saved the fields in these cases and
+will not replay the edit.

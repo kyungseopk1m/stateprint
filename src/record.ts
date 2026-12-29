@@ -49,6 +49,29 @@ function listen() {
   const originals = new WeakMap<Element, string>();
   const edits = new Map<Element, Field>();
   let blocked = false;
+  function isSensitive(el: HTMLInputElement | HTMLTextAreaElement) {
+    const labels = [
+      el.name,
+      el.id,
+      el.placeholder,
+      el.autocomplete,
+      el.getAttribute('aria-label'),
+      ...Array.from(el.labels ?? [], (l) => l.textContent),
+    ].join(' ');
+    const metadata = [labels, el.getAttribute('data-name'), el.getAttribute('data-testid')].join(
+      ' ',
+    );
+    const words = metadata
+      .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    return (
+      /cc-/i.test(labels) ||
+      /password|passwd|passphrase|secret|token|credential|passcode|api[ _-]?key|authorization|cookie|one-time-code/i.test(
+        metadata,
+      ) ||
+      /(?:^|[^a-z0-9])(?:cc|pin|pwd|otp|ssn|cvv|cvc)(?:$|[^a-z0-9])/i.test(metadata + ' ' + words)
+    );
+  }
   function remember(event: Event) {
     const el = event.target;
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
@@ -68,21 +91,12 @@ function listen() {
           el instanceof HTMLTextAreaElement ||
           ['text', 'email', 'number', 'url', 'tel'].includes(el.type)
         ) ||
-        /password|passwd|passphrase|secret|token|credential|passcode|api[ _-]?key|authorization|cookie|one-time-code|cc-|(?:^|[^a-z0-9])(pin|pwd|otp|ssn)(?:$|[^a-z0-9])/i.test(
-          [
-            el.name,
-            el.id,
-            el.placeholder,
-            el.autocomplete,
-            el.getAttribute('aria-label'),
-            ...Array.from(el.labels ?? [], (l) => l.textContent),
-          ].join(' '),
-        )
+        isSensitive(el)
       ) {
         blocked = true;
         return;
       }
-      const css = ['name', 'data-testid', 'placeholder', 'aria-label', 'id']
+      const css = ['name', 'data-testid', 'placeholder', 'aria-label', 'id', 'data-name']
         .flatMap((attr) => {
           const v = el.getAttribute(attr);
           return v ? [el.localName + '[' + attr + '="' + CSS.escape(v) + '"]'] : [];
@@ -314,7 +328,10 @@ export async function capture(
   const page = await visit(context, url, open);
   const clicks: Capture[] = [];
   const writes: Request[] = [];
-  const early = new Set<Request>();
+  let wroteBeforeClick = false;
+  function checkWrites() {
+    if (writes.length > 1) throw new RecordingError('Multiple writes observed.');
+  }
   try {
     await page.exposeBinding('spRecord', ({ frame }, value: Capture) => {
       if (frame === page.mainFrame()) clicks.push(value);
@@ -322,13 +339,19 @@ export async function capture(
     await page.evaluate(listen);
     page.on('request', (r) => {
       if (isWrite(r, new URL(url).origin)) {
-        if (!clicks.length) early.add(r);
+        if (!clicks.length) wroteBeforeClick = true;
         writes.push(r);
       }
     });
     const before = reader && (await snapshot(context, url, reader));
     await edit(page);
     await new Promise((resolve) => setTimeout(resolve, 350));
+    if (wroteBeforeClick)
+      throw new RecordingError(
+        clicks.length === 0
+          ? 'A write was observed without a recognized button click. Use a Save button to record the edit.'
+          : 'A write started before a button click was recorded. Check for autosave or background requests.',
+      );
     const click = clicks[0];
     if (
       clicks.length !== 1 ||
@@ -346,14 +369,13 @@ export async function capture(
     )
       throw new RecordingError('Use two distinct values and controls.');
     const req = writes[0];
-    const match =
-      req && !early.has(req) && writes.length === 1
-        ? await matchWrite(page, req, new URL(url).origin, values, !!reader)
-        : undefined;
-    const result = req && match ? await accepted(req) : false;
+    if (!req) throw new RecordingError('No same-origin HTTP write observed after the click.');
+    checkWrites();
+    const match = await matchWrite(page, req, new URL(url).origin, values, !!reader);
+    const result = match && (await accepted(req));
     if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
-    if (!req || !match || writes.length !== 1 || !result)
-      throw new RecordingError('No unique successful write for these fields.');
+    checkWrites();
+    if (!match || !result) throw new RecordingError('No unique successful write for these fields.');
     if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
     const { keys, source } = match;
     if (before)
@@ -373,7 +395,7 @@ export async function capture(
       const after = await snapshot(context, url, reader);
       verify(after(keys, source === 'form'), values);
     }
-    if (writes.length !== 1) throw new RecordingError('Multiple writes observed.');
+    checkWrites();
     // The full write URL may carry a token, so keep it out of the saved recording.
     return {
       target: req.url(),
