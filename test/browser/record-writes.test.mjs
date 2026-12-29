@@ -300,6 +300,278 @@ for (const markup of [
   });
 }
 
+async function conflictingNames(page) {
+  await page.locator('button').evaluate((button) => {
+    button.innerHTML = '<i></i> Save';
+    button.insertAdjacentHTML(
+      'beforebegin',
+      '<style>i::before { content: "X" }</style><button><svg aria-label="Save"></svg></button>',
+    );
+    button.previousElementSibling.onclick = () => {
+      button.form.elements.namedItem('title').value = 'Wrong';
+    };
+  });
+}
+
+test('rejects a different button with the recorded accessible name on reopen', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  await assert.rejects(
+    capture(context, url, editSecond, conflictingNames, read),
+    /recorded Save button/,
+  );
+  assert.equal(writes(), 1);
+  assert.equal(read().title, 'Final');
+});
+
+test('checks the unmarked button after filling and before replaying an older recording', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  assert.equal(recording.buttonCss, undefined);
+  await assert.rejects(
+    replay(context, recording, 'serial:first', conflictingNames, read),
+    /recorded Save button/,
+  );
+  assert.equal(writes(), 1);
+  assert.equal(read().title, 'Final');
+});
+
+async function groupedForm(page) {
+  await page.locator('form').evaluate((form) => {
+    const group = document.createElement('fieldset');
+    group.append(...form.children);
+    group.querySelector('button').type = 'submit';
+    form.append(group);
+    group.insertAdjacentHTML('beforebegin', '<fieldset><button type="submit">Save</button></fieldset>');
+    form.querySelector('button').onclick = () => {
+      form.elements.namedItem('title').value = 'Wrong';
+    };
+  });
+}
+
+test('rechecks the fieldset before the second stale save', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, editSecondInGroup, groupedForm, read);
+  assert.equal(recording.buttonScope, 'fieldset');
+  const override = async (page) => {
+    await groupedForm(page);
+    await page.locator('textarea').evaluate((field) => {
+      field.oninput = () => {
+        field.closest('fieldset').querySelector('button').setAttribute('name', 'archive');
+      };
+    });
+  };
+  await assert.rejects(replay(context, recording, 'stale:first', override, read), /recorded Save/);
+  assert.equal(writes(), 2);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'Three\r\nFour' });
+});
+
+test('replays the recorded fieldset even if the sections move', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, editSecondInGroup, groupedForm, read);
+  const open = async (page) => {
+    await groupedForm(page);
+    await page.locator('form').evaluate((form) => form.append(form.firstElementChild));
+  };
+  await replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read);
+  assert.equal(writes(), 3);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+});
+
+for (const change of ['split fields', 'different submit', 'extra submit']) {
+  test('declines a fieldset with ' + change, async (t) => {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = async (page) => {
+      await groupedForm(page);
+      await page.locator('fieldset').last().evaluate((group, change) => {
+        const save = group.querySelector('button');
+        if (change === 'split fields') group.before(group.querySelector('input'));
+        if (change === 'different submit') save.setAttribute('formaction', '/');
+        if (change === 'extra submit') group.prepend(save.cloneNode(true));
+      }, change);
+    };
+    await assert.rejects(capture(context, url, editSecondInGroup, open, read), /Multiple buttons/);
+    assert.equal(writes(), 1);
+  });
+}
+
+async function editSecondInGroup(page) {
+  await page.getByTestId('heading').fill('Final');
+  await page.locator('textarea').fill('Three\nFour');
+  await page.locator('fieldset button').last().click();
+}
+
+test('waits for the recorded fieldset button when another Save is always visible', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    await groupedForm(page);
+    await page.locator('fieldset button').last().evaluate((button) => {
+      button.hidden = true;
+      button.form.oninput = () => {
+        button.hidden = false;
+      };
+    });
+  };
+  const { recording } = await capture(context, url, editSecondInGroup, open, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('rechecks a new Save when validation replaces a disabled button', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = (page) =>
+    page.locator('button').evaluate((button) => {
+      button.form.oninput = () => {
+        const next = button.cloneNode(true);
+        button.disabled = true;
+        setTimeout(() => button.replaceWith(next), 250);
+      };
+    });
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+});
+
+test('does not click a pending submit that changes action before it is enabled', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = (page) =>
+    page.locator('button').evaluate((button) => {
+      button.form.oninput = () => {
+        button.disabled = true;
+        setTimeout(() => {
+          button.setAttribute('aria-label', 'Archive');
+          button.disabled = false;
+        }, 250);
+      };
+    });
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+test('uses the nearest fieldset when another fieldset contains the entire form', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    await groupedForm(page);
+    await page.locator('form').evaluate((form) => {
+      const wrapper = document.createElement('fieldset');
+      wrapper.append(...form.children);
+      form.append(wrapper);
+      const target = wrapper.querySelector('textarea').closest('fieldset').querySelector('button');
+      target.outerHTML = '<input type="submit" value="Save">';
+    });
+  };
+  const submit = async (page) => {
+    await page.getByTestId('heading').fill('Final');
+    await page.locator('textarea').fill('Three\nFour');
+    await page.locator('input[type=submit]').click();
+  };
+  const { recording } = await capture(context, url, submit, open, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('stops when leaving the edited field changes the button action', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = (page) =>
+    page.getByTestId('heading').evaluate((field) => {
+      field.onchange = () => {
+        field.form.querySelector('button').setAttribute('aria-label', 'Archive');
+      };
+    });
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+test('stops when leaving the field disables Save during the click', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = (page) =>
+    page.locator('button').evaluate((button) => {
+      button.form.onchange = () => {
+        button.disabled = true;
+      };
+    });
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+test('moves focus to Save without leaving the form', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('form').evaluate((form) => {
+      form.addEventListener('focusout', (event) => {
+        if (event.target.matches('input, textarea') && !form.contains(event.relatedTarget))
+          form.reset();
+      });
+    });
+  const { recording } = await capture(context, url, edit, open, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+});
+
+test('keeps checking Save after a locator handler clicks a different button', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = async (page) => {
+    await page.locator('form').evaluate((form) => {
+      const add = window.addEventListener.bind(window);
+      window.addEventListener = (type, ...args) => {
+        if (type === 'click') form.insertAdjacentHTML('afterend', '<button>Close</button>');
+        add(type, ...args);
+      };
+    });
+    await page.addLocatorHandler(
+      page.getByRole('button', { name: 'Close' }),
+      async (close) => {
+        await close.click();
+        await page.locator('form button').evaluate((button) => {
+          button.textContent = 'Archive';
+        });
+      },
+      { noWaitAfter: true, times: 1 },
+    );
+  };
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+  assert.equal(writes(), 1);
+});
+
+test('respects a Save that prevents blur to keep an inline edit', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) =>
+    page.locator('button').evaluate((button) => {
+      button.onmousedown = (event) => event.preventDefault();
+      button.form.addEventListener('focusout', (event) => {
+        if (event.relatedTarget === button) button.form.reset();
+      });
+    });
+  const { recording } = await capture(context, url, edit, undefined, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+});
+
+for (const change of ['action', 'value']) {
+  test('blocks a click if mousedown changes the ' + change, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const { recording } = await capture(context, url, edit, undefined, read);
+    const open = (page) =>
+      page.locator('button').evaluate((button, change) => {
+        button.onmousedown = () => {
+          if (change === 'action') {
+            document.body.click();
+            button.textContent = 'Archive';
+          } else button.form.reset();
+        };
+      }, change);
+    await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+    assert.equal(writes(), 1);
+    assert.equal(read().title, 'Final');
+  });
+}
+
 function extraPost(page) {
   return page.evaluate(() =>
     fetch('/private?token=secret', {

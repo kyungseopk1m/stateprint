@@ -6,8 +6,8 @@ webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
 [Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
-Use a Playwright version with `locator.and()` to replay marked buttons on
-`main` (unreleased). The CLI loads `playwright` and the
+On `main` (unreleased), replay requires a Playwright version with
+`locator.and()`. The CLI loads `playwright` and the
 generated spec imports `playwright/test`. If your package manager only exposes
 `@playwright/test`, add `playwright` at the same version as your runner.
 For a new project, run `npm install -D playwright` and `npx playwright install chromium`.
@@ -312,12 +312,36 @@ Reusing an identifier for a different Save with the same name can cause
 the wrong click. The terminal preview and generated spec include the
 selected identifier.
 
-The recorder checks the selector and exact accessible name when it
-reopens the editor. If no matching name is visible until you edit, the
-check runs after filling the fields. It waits up to two seconds for a
-match before each click. Without a usable identifier, the recorder relies
-on a single button name. It stops if it detects duplicate labels at the
-click or multiple matching buttons on the next visit.
+The recorder checks the selector and exact accessible name on the next
+visit and before each click. It waits up to two seconds for a marked
+button to appear. If no button with that name is visible until you edit, the check
+runs after filling the fields. If another Save is already visible, the
+marked button must also be present on the next visit.
+
+On `main` (unreleased), the recorder checks that Playwright's button
+has the same label it observed during the demonstration. It stops
+if the labels disagree. This can happen when an icon contributes to the
+accessible name. During replay it checks both field values
+and the button again as the click reaches the page. If leaving a field
+cancels an edit or changes the button label, Stateprint blocks the click.
+The recorder can stop if the app replaces the button after it becomes
+ready. It cannot undo writes triggered earlier, such as on blur or
+mousedown. A matching label alone cannot tell whether the button still
+performs the same action.
+
+On `main` (unreleased), if each section has an Update button, edit two fields in
+one `fieldset` and use its Update button. Without a usable button
+identifier, the recorder uses that fieldset if
+all three controls share a form and the same nearest fieldset. Its only
+button must be a native submit button without a name, a `form` attribute
+or submission overrides. The recorder checks these conditions again
+before clicking. If the section's button appears only after editing,
+buttons in other sections do not affect that check. Keep the action in
+that section consistent across visits.
+
+If buttons share a name and neither an identifier nor a fieldset
+distinguishes them, the recorder stops. Give the intended button a
+stable, non-sensitive `data-testid` or a simple `id`.
 
 For each input or textarea the recorder uses the first unique selector
 from `name`, `data-testid`, `placeholder`, `aria-label`, `id` and `data-name`.

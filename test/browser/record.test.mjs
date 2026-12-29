@@ -807,6 +807,20 @@ export async function open(page) {
 });
 
 async function checkGeneratedReplay(cwd) {
+  const types = await run(
+    cwd,
+    resolve('node_modules/typescript/bin/tsc'),
+    '--noEmit',
+    '--strict',
+    '--allowJs',
+    '--module',
+    'NodeNext',
+    '--target',
+    'ES2022',
+    '--skipLibCheck',
+    'lost.spec.ts',
+  );
+  assert.equal(types.code, 0, types.stdout + types.stderr);
   const replay = await run(
     cwd,
     resolve('node_modules/playwright/cli.js'),
@@ -825,6 +839,7 @@ async function checkGeneratedReplay(cwd) {
 test('carries an explicit service worker setting into the generated test', async (t) => {
   const driver = `export async function open(page) {
     await page.evaluate(async () => {
+      document.querySelector('button').id = 'save-profile';
       const sw = navigator.serviceWorker;
       const registration = await sw.register('/worker.js');
       if (registration && !sw.controller)
@@ -842,6 +857,7 @@ test('carries an explicit service worker setting into the generated test', async
   });
   assert.equal(code, 3);
   assert.equal(result.serviceWorkers, 'block');
+  assert.match(readFileSync(spec, 'utf8'), /"buttonCss": .*save-profile/);
   assert.match(readFileSync(spec, 'utf8'), /import \{ open \} from "\.\/helpers\/driver\.js"/);
   assert.match(readFileSync(spec, 'utf8'), /test.use\(\{ serviceWorkers: 'block' \}\)/);
   await checkGeneratedReplay(cwd);
@@ -850,28 +866,20 @@ test('carries an explicit service worker setting into the generated test', async
 test('type-checks and runs a generated regression for streamed JSON', async (t) => {
   const open = `export async function open(page) {
     await page.evaluate(() => {
+      const form = document.createElement('form');
+      form.onsubmit = event => event.preventDefault();
+      form.innerHTML = '<fieldset></fieldset>';
+      form.firstChild.append(...document.querySelectorAll('label,button'));
+      document.body.append(form);
       const send = window.fetch;
       window.fetch = (url, options) => send(new Request(url, options).clone());
     });
   }`;
-  const { cwd, code, result } = await recordWith(t, 'stream', open + read);
+  const { cwd, code, result, spec } = await recordWith(t, 'stream', open + read);
   assert.equal(code, 3);
+  assert.match(readFileSync(spec, 'utf8'), /"buttonScope": "fieldset"/);
   assert.equal(result.matchedBy, 'response');
   assert.equal(result.readSource, 'helper');
-  const types = await run(
-    cwd,
-    resolve('node_modules/typescript/bin/tsc'),
-    '--noEmit',
-    '--strict',
-    '--allowJs',
-    '--module',
-    'NodeNext',
-    '--target',
-    'ES2022',
-    '--skipLibCheck',
-    'lost.spec.ts',
-  );
-  assert.equal(types.code, 0, types.stdout + types.stderr);
   await checkGeneratedReplay(cwd);
 });
 

@@ -68,13 +68,14 @@ async function ask(prompt: string, interrupt: AbortController) {
 }
 
 function summary({ recording, target }: Awaited<ReturnType<typeof capture>>) {
-  const { fields, button, buttonCss, method } = recording;
+  const { fields, button, buttonCss, buttonScope, method } = recording;
+  const selector = buttonCss ?? (buttonScope && 'fieldset containing both fields');
   const q = JSON.stringify;
   return `
 Fields
 ${fields.map((f) => `  ${f.css}  ${q(f.before)} -> ${q(f.after)}`).join('\n')}
 Save
-  ${q(button)}${buttonCss ? ` (${buttonCss})` : ''} sends ${method} ${target}
+  ${q(button)}${selector ? ` (${selector})` : ''} sends ${method} ${target}
 
 Stateprint will now save this record up to 12 more times, switching both
 fields between these values. It does not restore the original values.

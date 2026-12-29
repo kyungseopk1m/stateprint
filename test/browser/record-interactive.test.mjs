@@ -62,7 +62,9 @@ chromium.launch = async (options) => {
       if (action !== 'edit') return;
       await page.getByLabel('Name').fill('Ada');
       await page.getByLabel('City').fill('York');
-      await page.getByRole('button', { name: 'Save' }).click();
+      const group = page.getByRole('group', { name: 'Profile' });
+      const scope = await group.count() ? group : page;
+      await scope.getByRole('button', { name: 'Save' }).click();
       await page.getByText('Profile saved').waitFor();
       process.send('saved');
     }));
@@ -105,6 +107,17 @@ for (const [answer, code, writes, other, helpers] of [
         const open = `import { appendFileSync } from 'node:fs';
 export async function open(page) {
   await page.getByLabel('City').waitFor();
+  await page.locator('button').evaluate((button, grouped) => {
+    if (!grouped) {
+      button.id = 'profile-save';
+      return;
+    }
+    const form = document.createElement('form');
+    form.onsubmit = event => event.preventDefault();
+    form.innerHTML = '<fieldset><legend>Profile</legend></fieldset><button>Save</button>';
+    form.firstChild.append(...document.querySelectorAll('label'), button);
+    document.body.append(form);
+  }, ${helpers === 'both'});
   appendFileSync('opened', '.');
 }`;
         const read = `export async function read(request, url) {
@@ -167,7 +180,13 @@ export async function open(page) {
       }
       assert.match(stderr, /input\[name="name"\] {2}"Lee" -> "Ada"/);
       assert.match(stderr, /input\[name="city"\] {2}"London" -> "York"/);
-      assert.ok(stderr.includes('"Save" sends PUT ' + server.baseURL + '/profile?id=42\n'));
+      const marker = {
+        both: ' (fieldset containing both fields)',
+        open: ' (button[id="profile-save"])',
+      }[helpers] ?? '';
+      assert.ok(
+        stderr.includes('"Save"' + marker + ' sends PUT ' + server.baseURL + '/profile?id=42\n'),
+      );
       assert.match(stderr, /up to 12 more times/);
       if (code === 3) assert.doesNotMatch(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /id=42/);
       assert.doesNotMatch(stdout, /Ada|York|Lee|London/);
@@ -186,6 +205,7 @@ export async function open(page) {
           assert.match(stdout, /Saving "name" from a stale tab reverted "city"/);
           const spec = readFileSync(join(cwd, 'lost.spec.ts'), 'utf8');
           assert.match(spec, /const \{ open, read \} = await import\("\.\/helpers\.mjs"\)/);
+          assert.match(spec, /"buttonScope": "fieldset"/);
           assert.doesNotMatch(spec, /Should not edit/);
         } else assert.match(stdout, /cancelled/);
       } else if (code !== 3)
