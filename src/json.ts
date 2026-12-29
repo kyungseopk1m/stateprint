@@ -7,8 +7,7 @@ function plainPrototype(prototype: object | null) {
     Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Object);
 }
 
-// Compare by value without keeping a reference to the caller's mutable data.
-// JSON.stringify on the input would drop undefined, invoke toJSON and depend on key order.
+// Stringifying the input can invoke toJSON, drop undefined or depend on key order.
 export function jsonKey(value: unknown, source: string): string {
   const parents = new Set<object>();
 
@@ -37,7 +36,6 @@ export function jsonKey(value: unknown, source: string): string {
     const keys = Reflect.ownKeys(input);
     let result: string;
     if (Array.isArray(input)) {
-      // An ordinary, dense array has one own key per index, plus length.
       if (!Array.isArray(prototype) || keys.length !== input.length + 1) invalid();
       const items = [];
       for (let i = 0; i < input.length; i++) items.push(member(input, String(i)));

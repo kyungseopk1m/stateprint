@@ -19,16 +19,22 @@ test('edit', async ({ page }) => {
   await removeFixture();
 });`;
 
-test('generate only parses, defaults to preview and refuses overwrites', (t) => {
+function generateCli(t) {
   const dir = mkdtempSync(join(tmpdir(), 'stateprint-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = (...args) =>
+    spawnSync(process.execPath, [cli, 'generate', ...args], { cwd: dir, encoding: 'utf8' });
+  return { dir, run };
+}
+
+test('generate only parses, defaults to preview and refuses overwrites', (t) => {
+  const { dir, run: invoke } = generateCli(t);
   const file = join(dir, 'people.spec.ts');
   const out = join(dir, 'people.stateprint.spec.ts');
   const input = "throw new Error('Do not execute the source');\n" + source;
   writeFileSync(file, input);
-  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
-  const run = (...args) =>
-    spawnSync(process.execPath, [cli, 'generate', file, ...args], { encoding: 'utf8' });
+  const run = (...args) => invoke(file, ...args);
   assert.equal(run().status, 0);
   assert.equal(existsSync(out), false);
   assert.equal(run('--dry-run', '--write').status, 1);
@@ -41,6 +47,24 @@ test('generate only parses, defaults to preview and refuses overwrites', (t) => 
   assert.equal(run('--write').status, 1);
   assert.equal(readFileSync(out, 'utf8'), code);
   assert.equal(readFileSync(file, 'utf8'), input);
+});
+
+test('generate preserves spec suffixes and rejects generated inputs and explore flags', (t) => {
+  const { dir, run } = generateCli(t);
+  for (const suffix of ['test.js', 'e2e.ts']) {
+    const file = 'profile.edit.' + suffix;
+    const output = 'profile.edit.stateprint.' + suffix;
+    writeFileSync(join(dir, file), source);
+    const result = run(file, '--write');
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(existsSync(join(dir, output)));
+    assert.match(run(output).stderr, /Expected a \.spec/);
+  }
+  for (const flag of ['--dom', '--project=chromium', '--read-helper=loadProfile']) {
+    const result = run('profile.edit.test.js', flag);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /require explore/);
+  }
 });
 
 test('selects one title and resolves direct page selectors and a custom button', () => {

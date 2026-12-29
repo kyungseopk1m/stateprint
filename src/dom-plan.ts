@@ -102,8 +102,6 @@ export function domPlan(ts: typeof TS, file: TS.SourceFile, line: number, pair?:
     observed.slice(0, pos) +
     "const spDom=(await import('stateprint/dom')).observeForm(page);" +
     observed.slice(pos);
-  // Keep the original setup and submit call. Only drop recognized input
-  // operations when the user has explicitly selected a pair.
   let reduced = file.text;
   for (let i = save.i - 1; i >= first.i; i--) {
     if (i === first.i || i === last.i) {

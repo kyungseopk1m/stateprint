@@ -5,11 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { stateprint, StateprintError } from 'stateprint';
 
-// CouchDB 3.5.4 ships Fauxton 1.3.9.
 const image = 'couchdb@sha256:5f8a06dd9abc87a90bebd86aee882d402314d68ebc3149b916f82677d63ade8e';
 const ids = ['alpha', 'beta'];
 
-// A validation rule lets one document fail without aborting the whole batch.
 async function createDocuments(client) {
   const db = '/imports';
   assert.equal((await client.put(db)).status(), 201);
@@ -89,7 +87,6 @@ async function run(context, conflict) {
     const { rows } = await response.json();
     return rows.map(({ id, key, value, error }) => {
       assert.ok(!error && id === key && typeof value?.rev === 'string' && value.rev.length);
-      // CouchDB returns a tombstone for a deleted document.
       if ('deleted' in value) assert.equal(typeof value.deleted, 'boolean');
       return { id, present: value.deleted !== true };
     });

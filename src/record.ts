@@ -1,6 +1,9 @@
 import type { BrowserContext, Page, Request } from 'playwright';
+import { wait } from './check.js';
 import { loadStoredRecord } from './stored.js';
 import { concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
+
+const writeWindowMs = 350;
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
@@ -45,7 +48,6 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   }
 }
 
-// Install only after navigation and any setup or login steps.
 function listen() {
   const originals = new WeakMap<Element, string>();
   const edits = new Map<Element, Candidate>();
@@ -297,7 +299,7 @@ async function input(page: Page, field: Field) {
   const end = Date.now() + 2000;
   let value = await control.inputValue();
   while (value === '' && Date.now() < end) {
-    await new Promise((resolve) => setTimeout(resolve, 75));
+    await wait(75);
     value = await control.inputValue();
   }
   return value;
@@ -425,7 +427,7 @@ export async function capture(
     });
     const before = reader && (await snapshot(context, url, reader));
     await edit(page);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await wait(writeWindowMs);
     if (wroteBeforeClick)
       throw new RecordingError(
         clicks.length === 0
@@ -453,7 +455,7 @@ export async function capture(
     await checkWrites(values);
     const match = await matchWrite(page, req, origin, values, !!reader);
     const result = match && (await accepted(req, reader));
-    if (typeof result === 'number') await new Promise((resolve) => setTimeout(resolve, 350));
+    if (typeof result === 'number') await wait(writeWindowMs);
     await checkWrites(values);
     if (!match || !result) throw new RecordingError('No unique successful write for these fields.');
     if (typeof result === 'number') throw new WriteConflict(result, 'demonstration');
@@ -620,7 +622,7 @@ export async function replay(
     )
       throw new RecordingError('Write failed.');
     const result = await accepted(write, reader);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await wait(writeWindowMs);
     const [retry] = pending;
     if (
       typeof result === 'number' &&
@@ -634,7 +636,7 @@ export async function replay(
     ) {
       pending.delete(retry);
       retriedAfter = result;
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await wait(writeWindowMs);
       checkWrites();
       return;
     }
@@ -642,7 +644,6 @@ export async function replay(
     if (typeof result === 'number') throw new WriteConflict(result, phase);
     if (!result) throw new RecordingError('Write failed.');
   }
-  // Reuse only a disposable record in one of the four known states.
   const p = await load();
   try {
     const state = await checked(p);

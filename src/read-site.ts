@@ -25,8 +25,6 @@ function valueMatcher(ts: typeof TS, call: TS.CallExpression) {
   );
 }
 
-// Locate a possible read even if a transformation, a loop or a page object
-// prevents replay. Only source locations and names leave this pass.
 export function readSites(ts: typeof TS, body: TS.Block, sensitive: RegExp): ReadSite[] {
   const sites = new Map<number, ReadSite>();
   const locals = new Map<string, TS.Expression>();

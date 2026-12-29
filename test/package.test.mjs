@@ -250,7 +250,6 @@ async function checkExamples(cwd) {
   );
   for (const [i, file] of files.entries()) {
     const url = pathToFileURL(file.replace(/\.mts$/, '.mjs'));
-    // The query string creates a fresh module with a different server outcome.
     const read = ['read', 'dispose'];
     async function check(query = '') {
       const { run, events } = await import(url + query);
@@ -337,7 +336,6 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(root, file)));
   }
 
-  // Recheck type inference against the installed declarations outside the source tree.
   copyFileSync(join(root, 'test/types.ts'), join(cwd, 'types.ts'));
   for (const ext of ['cts', 'mts']) writeFileSync(join(cwd, 'consumer.' + ext), consumer);
   const options = { cwd, stdio: 'inherit' };
@@ -356,7 +354,6 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     tsc, ...flags, '--lib', 'ES2022,DOM', '--types', 'node', '--noEmit', 'record-types.ts',
   ], options);
   await t.test('the standalone Playwright spec runs outside the repo', { skip: !isBuiltin('node:sqlite') }, () => {
-    // Reuse the installed runner without contacting the registry or downloading a browser.
     copyFileSync(join(root, 'examples/playwright/delete.spec.mjs'), join(cwd, 'delete.spec.mjs'));
     const result = execFileSync(process.execPath, [
       join(runner, 'cli.js'), 'test', 'delete.spec.mjs', '--workers=1', '--reporter=json,stateprint/summary',

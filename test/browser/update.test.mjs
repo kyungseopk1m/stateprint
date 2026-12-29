@@ -10,7 +10,6 @@ async function readmeExample() {
   const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
   const [, snippet] = readme.split('## Check a save')[1].match(/^```ts\r?\n([\s\S]*?)^```/m);
   const [dependency, ...body] = snippet.split(/\r?\n/);
-  // A data URL needs an absolute import. Keep the example's test body intact.
   const header = dependency.replace("'stateprint'", JSON.stringify(import.meta.resolve('stateprint')));
   const source = [header, 'export async function run(page) {', ...body, '}'].join('\n');
   const { code } = await transform(source, { loader: 'ts', format: 'esm' });

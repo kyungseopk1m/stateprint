@@ -46,8 +46,7 @@ function checkKeys(input: object, allowed: string[], source: 'expect' | 'the che
   }
 }
 
-// Inline lookups infer IDs from the selection. For a complete list, only the
-// reader determines the ID type, so an impossible ID cannot widen that list.
+// A readAll selection must not widen the ID type inferred from the reader.
 type Reader<Id extends RecordId> = List<Id> | Lookup<Id>;
 
 function verify<Id extends RecordId>(
@@ -65,7 +64,6 @@ function verify<Id extends RecordId>(
 function verify<Id extends RecordId>(
   check: MembershipCheck<Id>,
 ): Promise<MembershipReport<Id>>;
-// An open contextual type lets inline read() methods infer their own return shape.
 function verify<Row extends object = Record<string, JsonValue>>(
   check: JsonUpdateCheck<Row>,
 ): Promise<UpdateReport>;

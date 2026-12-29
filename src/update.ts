@@ -5,12 +5,9 @@ import { jsonKey } from './json.js';
 export type FieldValue = string | number | boolean | null;
 export type JsonValue = FieldValue | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
-// Check an array-valued property and its items in the same step.
 type ItemOf<T> = T extends readonly (infer Item)[] ? Item : T;
 
-// Check each union member. A child can fit its parent's type and still add
-// a Date, so assignability cannot tell us when to stop. Bound the depth
-// for recursive interfaces and let jsonKey validate the actual values.
+// A subtype can add non-JSON fields, so check every union member.
 type NonJson<T, Depth extends unknown[] = []> =
   0 extends (1 & T) ? never : // Untyped API responses are validated at runtime.
   T extends FieldValue ? never :

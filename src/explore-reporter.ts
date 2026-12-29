@@ -8,8 +8,7 @@ import type {
 } from 'playwright/types/testReporter';
 import Reporter from './reporter.js';
 
-// Pass only counts and classifications to the CLI. A passing assertion in a
-// failed suite (including teardown failures) is never evidence of an overwrite.
+// A teardown failure invalidates an otherwise passing probe.
 class ExploreReporter {
   private readonly observer = new Reporter();
   private count = 0;

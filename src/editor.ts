@@ -7,8 +7,6 @@ export interface EditorPlan {
   fixtures: Set<string>;
 }
 
-// One instance per tab. A locator, an opener and a save must all agree on
-// the instance. Never copy the original page object into another tab.
 export function editorCalls(
   ts: typeof TS,
   locals: Map<string, TS.Expression>,
@@ -103,7 +101,6 @@ export function editorCalls(
       if (init) return locator(init, seen);
       return;
     }
-    // A file-local selector may receive the dialog rather than a Page.
     if (
       ts.isCallExpression(expr) &&
       !expr.questionDotToken &&
@@ -189,7 +186,6 @@ export function editorCalls(
           return 'await spObject(' + tab + ').' + callee.name.text + '(' + params + ');';
         return;
       }
-      // A namespace can hide arbitrary actions. Require an explicit helper name.
       if (
         (!opening && !options.save) ||
         locals.has(callee.expression.text) ||
@@ -243,7 +239,6 @@ export function editorCalls(
   return { locator, save: (call: TS.CallExpression) => method(call, false), setup };
 }
 
-// Fixtures are opaque. The user supplies the factory exported next to test.
 export function factoryImport(ts: typeof TS, fn: TS.ArrowFunction, spec: string) {
   const [name, raw] = spec.split('=');
   const factory = raw!.replace(/^new:/, '');

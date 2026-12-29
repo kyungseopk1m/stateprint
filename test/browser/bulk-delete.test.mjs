@@ -19,7 +19,6 @@ test('bulk delete returns HTTP 201 and shows the same toast in all three cases',
         ids,
       });
 
-      // Another client saves these documents after the browser fetched their revisions.
       for (const id of changed) revisions.set(id, 2);
 
       const result = stateprint.verify({
@@ -53,7 +52,6 @@ test('deleting the selection should leave unrelated documents intact', async (t)
       const scenario = cascade ? 'also deletes gamma' : 'retains gamma';
       await t.test(`retained ${JSON.stringify(retained)} · ${scenario}`, async (t) => {
         const docs = await openDocuments(t, browser, { ids, cascade });
-        // A new document appeared after the browser selected alpha and beta.
         docs.revisions.set('gamma', 1);
         const result = stateprint.verify({
           ...(retained === '*' ? { readAll: docs.readAll } : { lookup: docs.lookup }),

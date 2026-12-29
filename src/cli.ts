@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /// <reference types="node" />
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { specPath, writeSpec } from './spec-file.js';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
@@ -41,6 +42,26 @@ Explore --run --write keeps only stale regressions with passing controls.
 
 Use only trusted specs with disposable data. Review generated tests before running.`;
 
+const exploreOptions = {
+  'edit-line': { type: 'string' },
+  'helper-file': { type: 'string' },
+  'edit-helper': { type: 'string' },
+  'page-object': { type: 'string' },
+  'infer-read': { type: 'boolean' },
+  'read-helper': { type: 'string' },
+  'read-fields': { type: 'string' },
+  'read-args': { type: 'string' },
+  'read-id': { type: 'string' },
+  'reopen-helper': { type: 'string' },
+  dom: { type: 'boolean' },
+  runtime: { type: 'boolean' },
+  'runtime-pair': { type: 'string' },
+  run: { type: 'boolean' },
+  json: { type: 'boolean' },
+  project: { type: 'string' },
+  config: { type: 'string' },
+} as const;
+
 async function main() {
   if (process.argv[2] === 'record') {
     const { record } = await import('./record-cli.js');
@@ -49,23 +70,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      'edit-line': { type: 'string' },
-      'helper-file': { type: 'string' },
-      'edit-helper': { type: 'string' },
-      'page-object': { type: 'string' },
-      'infer-read': { type: 'boolean' },
-      'read-helper': { type: 'string' },
-      'read-fields': { type: 'string' },
-      'read-args': { type: 'string' },
-      'read-id': { type: 'string' },
-      'reopen-helper': { type: 'string' },
-      dom: { type: 'boolean' },
-      runtime: { type: 'boolean' },
-      'runtime-pair': { type: 'string' },
-      run: { type: 'boolean' },
-      json: { type: 'boolean' },
-      project: { type: 'string' },
-      config: { type: 'string' },
+      ...exploreOptions,
       title: { type: 'string' },
       save: { type: 'string' },
       ready: { type: 'string' },
@@ -84,11 +89,7 @@ async function main() {
   if ((command !== 'generate' && command !== 'explore') || !input || positionals.length !== 2)
     throw new Error(help);
   if (values.write && values['dry-run']) throw new Error('Choose --dry-run or --write.');
-  if (
-    !/\.(spec|test|e2e)\.[jt]s$/.test(input) ||
-    /\.stateprint\.(spec|test|e2e)\.[jt]s$/.test(input)
-  )
-    throw new Error('Expected a .spec, .test or .e2e file in TypeScript or JavaScript.');
+  const dest = specPath(input);
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
   if (command === 'explore') {
@@ -152,30 +153,11 @@ async function main() {
       ...(helper ? { reopenHelper: helper } : {}),
     });
   }
-  if (
-    values.dom ||
-    values.runtime ||
-    values['runtime-pair'] ||
-    values.run ||
-    values.config ||
-    values.project ||
-    values.json ||
-    values['edit-line'] ||
-    values['reopen-helper'] ||
-    values['helper-file'] ||
-    values['edit-helper'] ||
-    values['page-object'] ||
-    values['infer-read'] ||
-    values['read-helper'] ||
-    values['read-args'] ||
-    values['read-fields'] ||
-    values['read-id']
-  )
+  if (Object.keys(values).some((key) => Object.hasOwn(exploreOptions, key)))
     throw new Error('These options require explore.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');
   const out = generate(readFileSync(input, 'utf8'), values, console.error);
   if (values.reopen) console.error('Check that reopening the editor never submits a change.');
-  const dest = input.replace(/\.(spec|test|e2e)\.[jt]s$/, (suffix) => '.stateprint' + suffix);
   console.error(
     'Review before running: each check needs a fresh disposable record and a directly reopenable URL.',
   );
@@ -186,7 +168,7 @@ async function main() {
     console.log('Matched a two-field pattern. Use --write to create ' + dest);
     return;
   }
-  writeFileSync(dest, out, { flag: 'wx', mode: 0o600 });
+  writeSpec(dest, out);
   console.log(
     'Created ' + dest + '. Review fixtures and cleanup before running with disposable data.',
   );

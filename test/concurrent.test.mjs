@@ -96,7 +96,10 @@ test('preconditions reject bad input, reused editors and unchanged targets befor
   for (const [override, reason] of [
     [{ scenario: 'typo' }, TypeError],
     [{ unexpected: true }, TypeError],
+    [{ timeoutMs: 2_147_483_648 }, RangeError],
     [{ intervalMs: -1 }, RangeError],
+    [{ intervalMs: 0 }, RangeError],
+    [{ confirmAfterMs: 0.5 }, RangeError],
     [{ close: false }, TypeError],
     [{ read: () => ({ active: true }) }, TypeError],
     [{ read: () => ({ active: false, text: NaN }) }, TypeError],

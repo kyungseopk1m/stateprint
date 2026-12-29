@@ -2,8 +2,9 @@ import { createRequire } from 'node:module';
 import { resolve, relative, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { accessSync, constants, existsSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { writeSpec } from './spec-file.js';
 import { capture, leftover, replay, localUrl, RecordingError, WriteConflict } from './record.js';
 import { ConcurrentEditError, type EditCase } from './concurrent.js';
 
@@ -42,7 +43,6 @@ ${cases.join('\n\n')}
 `;
 }
 
-// Resolves to null on Ctrl+C, Ctrl+D or a closed input so no prompt can hang.
 async function ask(prompt: string, signal: AbortSignal) {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -128,7 +128,6 @@ export async function record(args: string[]) {
   // Closing the context stops further saves. A second Ctrl+C exits at once.
   process.once('SIGINT', () => {
     interrupt.abort();
-    // The same signal may already have closed the browser.
     (context ?? browser).close().catch(() => {});
   });
   async function finish(text: string, report: object) {
@@ -143,7 +142,7 @@ export async function record(args: string[]) {
           driver?.read,
         );
     } catch {
-      // Keep the result. The missing values are reported below.
+      // A failed final read leaves the original verdict intact.
     }
     if (signal.aborted && !early) {
       process.exitCode = 130;
@@ -225,7 +224,7 @@ export async function record(args: string[]) {
         : '';
       const spec = regression(recording, lost, path, !!driver?.open, blockWorkers);
       try {
-        writeFileSync(v.write, spec, { flag: 'wx', mode: 0o600 });
+        writeSpec(v.write, spec);
       } catch {
         writeFailed = true;
         console.error('Could not create the regression file.');

@@ -1,6 +1,5 @@
 import type TS from 'typescript';
 
-// Expand only a straight-line set of inputs. The caller retains its own save.
 export function splitInputs(
   ts: typeof TS,
   call: TS.CallExpression,
@@ -71,8 +70,7 @@ export function splitInputs(
         for (const member of stmt.members)
           if (ts.isMethodDeclaration(member) && member.name.getText() === target.name.text)
             fn = member;
-    // A parameter property stores the very Page passed by the test. Reading
-    // it outside the class would break TypeScript when the property is private.
+    // The page parameter may be private to the class.
     if (fn && ts.isMethodDeclaration(fn) && ts.isClassDeclaration(fn.parent)) {
       const ctor = fn.parent.members.find(ts.isConstructorDeclaration);
       const param = ctor?.parameters[0];

@@ -92,7 +92,6 @@ stateprint.verify({ readAll: load, action() {}, expect: { created: [1], retained
 
 const guarded = stateprint.verify({
   lookup(ids) {
-    // The batch contains both deletion targets and explicitly protected records.
     ids.includes('gamma');
     return fetchPresence(ids);
   },
@@ -244,7 +243,6 @@ stateprint.verify({
   expect: { saved: { nickname: 'Sam' } },
 });
 
-// The async method must determine the record type, including fields outside unchanged.
 stateprint.verify({
   async read() {
     const profile: { name: string; city: string } = { name: 'Lee', city: 'London' };
@@ -301,7 +299,6 @@ stateprint.verify({
   expect: { saved: { active: 'false' }, unchanged: '*' },
 });
 
-// Playwright's APIResponse.json() may return an untyped object.
 declare const json: () => Promise<any>;
 stateprint.verify({
   read: json,
@@ -467,7 +464,6 @@ stateprint.concurrentEdit({
   first: { field: 'missing', value: 3, save() {} },
 });
 
-// The open/read method syntax must infer concrete editor and row types too.
 stateprint.concurrentEdit({
   scenario: 'stale:first',
   async open() { return { text: '', checked: false }; },

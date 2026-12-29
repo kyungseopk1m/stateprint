@@ -1,10 +1,9 @@
 import type { Locator, Page, Request } from 'playwright';
+import { wait } from './check.js';
 
 const sensitive =
   /password|secret|token|passcode|credential|api[ _-]?key|authorization|cookie|\b(pin|pwd|otp)\b/i;
 
-// Inspect only explicitly selected controls and requests initiated during
-// the existing submit action. Nothing from the payload goes into the report.
 export function observeForm(page: Page) {
   const fields: { locator: Locator; before: string; value: string }[] = [];
   let blocked = false;
@@ -92,15 +91,14 @@ export function observeForm(page: Page) {
         }
         if (fields.every((f) => values.filter((v) => v === f.value).length === 1)) matches.push(r);
       } catch {
-        /* A detached frame or malformed payload cannot be evidence. */
+        return;
       }
     }
     page.on('request', observe);
     try {
       await submit();
-      // Let deferred form validation start its request. Keep the window
-      // bounded and count duplicates even when the first request was immediate.
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // A second request can arrive after client-side validation.
+      await wait(250);
     } finally {
       page.off('request', observe);
     }

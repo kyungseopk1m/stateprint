@@ -1,4 +1,4 @@
-import { options, run, type Awaitable, type CheckOptions } from './check.js';
+import { retryOptions, run, wait, type Awaitable, type RetryOptions } from './check.js';
 import type { FieldValue } from './update.js';
 
 export const editCases = Object.freeze([
@@ -23,8 +23,7 @@ interface Edit<Editor, Row, K extends keyof Row> {
   save: (editor: Editor, value: NoInfer<Row[K]>) => Awaitable<unknown>;
 }
 
-interface EditorCheck<Editor, Row>
-  extends Pick<CheckOptions, 'timeoutMs' | 'intervalMs' | 'confirmAfterMs'> {
+interface EditorCheck<Editor, Row> extends RetryOptions {
   /** Each case needs a fresh record. The suffix selects the first writer. */
   scenario: EditCase;
   /** Return a fresh editor after the record has loaded. Polling applies only to read(). */
@@ -190,8 +189,7 @@ export async function concurrentEdit<
     (close !== undefined && typeof close !== 'function')
   )
     throw new TypeError('Provide open and read functions, plus inspect or a shared save function.');
-  const { timeoutMs = 0, intervalMs = 100, confirmAfterMs = 0 } = check;
-  const timing = options({ timeoutMs, intervalMs, confirmAfterMs, action() {} }, scenario);
+  const timing = retryOptions(check);
   function edit<K extends Key<Row>>(input: Edit<Editor, Row, K>) {
     if (input && Object.hasOwn(input, 'input'))
       throw new TypeError('Use input with a shared save function instead of inspect.');
@@ -262,9 +260,9 @@ export async function concurrentEdit<
       (result) => !result.fields.length,
     );
     if (result.fields.length) {
-      const confirm = index === 1 && confirmAfterMs > 0;
+      const confirm = index === 1 && timing.confirmAfterMs > 0;
       if (confirm) {
-        await new Promise((resolve) => setTimeout(resolve, confirmAfterMs));
+        await wait(timing.confirmAfterMs);
         const next = pair(await read(), 'read() during confirmation');
         const changed = differences(next, result.actual);
         if (changed.length)

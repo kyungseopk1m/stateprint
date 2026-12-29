@@ -13,32 +13,36 @@ export interface CheckOptions {
   confirmAfterMs?: number;
 }
 
-export function options(check: CheckOptions, fallback: string) {
-  const { name = fallback, action, timeoutMs = 0, intervalMs = 100, confirmAfterMs = 0 } = check;
-  if (typeof action !== 'function') throw new TypeError('Provide an action function.');
-  if (typeof name !== 'string' || !name.trim()) throw new TypeError('Provide a non-blank name.');
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
-    throw new RangeError('timeoutMs must be an integer from 0 to 2147483647.');
-  }
-  if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0 || intervalMs > 2_147_483_647) {
-    throw new RangeError('intervalMs must be an integer from 1 to 2147483647.');
-  }
-  if (
-    !Number.isSafeInteger(confirmAfterMs) ||
-    confirmAfterMs < 0 ||
-    confirmAfterMs > 2_147_483_647
-  ) {
-    throw new RangeError('confirmAfterMs must be an integer from 0 to 2147483647.');
-  }
-  return { name, action, timeoutMs, intervalMs, confirmAfterMs };
+export type RetryOptions = Pick<CheckOptions, 'timeoutMs' | 'intervalMs' | 'confirmAfterMs'>;
+
+function milliseconds(name: keyof RetryOptions, value: number, min: number) {
+  const max = 2_147_483_647;
+  if (!Number.isSafeInteger(value) || value < min || value > max)
+    throw new RangeError(`${name} must be an integer from ${min} to ${max}.`);
+  return value;
 }
 
-function wait(ms: number) {
+export function retryOptions({ timeoutMs = 0, intervalMs = 100, confirmAfterMs = 0 }: RetryOptions) {
+  return {
+    timeoutMs: milliseconds('timeoutMs', timeoutMs, 0),
+    intervalMs: milliseconds('intervalMs', intervalMs, 1),
+    confirmAfterMs: milliseconds('confirmAfterMs', confirmAfterMs, 0),
+  };
+}
+
+export function options(check: CheckOptions, fallback: string) {
+  const { name = fallback, action } = check;
+  if (typeof action !== 'function') throw new TypeError('Provide an action function.');
+  if (typeof name !== 'string' || !name.trim()) throw new TypeError('Provide a non-blank name.');
+  return { name, action, ...retryOptions(check) };
+}
+
+export function wait(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
 export async function run<Report extends object>(
-  { action, timeoutMs, intervalMs, confirmAfterMs }: Required<CheckOptions>,
+  { action, timeoutMs, intervalMs, confirmAfterMs }: Omit<Required<CheckOptions>, 'name'>,
   observe: (attempt: number) => Promise<Report>,
   matches: (report: Report) => boolean,
 ): Promise<Report> {

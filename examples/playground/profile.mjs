@@ -1,6 +1,5 @@
 import { StateprintError, stateprint } from 'stateprint';
 
-// The editor still has London. A second tab has already saved Paris.
 export async function rename(mode, name, guard = true) {
   const before = { name: 'Lee', city: 'Paris' };
   let profile = { ...before };

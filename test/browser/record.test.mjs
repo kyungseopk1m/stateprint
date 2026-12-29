@@ -281,7 +281,6 @@ test('checks for additional writes during replay and waits for loaded controls',
   assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
 });
 
-// Drives the interactive path headlessly. The test process plays the person at the terminal.
 const person = `import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 Object.defineProperty(process.stdin, 'isTTY', { value: true });
@@ -292,7 +291,6 @@ chromium.launch = async (options) => {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
-    // The editor saves to a URL with a query. The server only knows the plain path.
     await context.addInitScript(() => {
       const send = window.fetch;
       window.fetch = (url, init) => send(url + '?id=42', init);
@@ -319,7 +317,6 @@ for (const [answer, code, writes, other] of [
   ['y\n', 3, 12],
   // Another client undoes one field while the prompt waits: 1 + 1 + 12.
   ['y\n', 3, 14, 'Lee'],
-  // An unknown value must survive.
   ['y\n', 2, 2, 'Zoe'],
   ['n\n', 2, 1],
   ['\n', 2, 1],
@@ -697,7 +694,6 @@ test('reads the record again after a save gets no response', async (t) => {
     '--run',
   );
   assert.equal(r.code, 2, r.stderr + r.stdout);
-  // The server applied the save even though the browser never heard back.
   assert.equal(server.writes.length, 2);
   assert.match(r.stdout, /^serial:first Write failed\./);
   assert.match(r.stdout, /slow save may still/);
@@ -761,7 +757,6 @@ test(
       server.close();
       rmSync(cwd, { recursive: true, force: true });
     });
-    // The regression file is written just before the final read.
     writeFileSync(
       join(cwd, 'driver.mjs'),
       `import { existsSync } from 'node:fs';

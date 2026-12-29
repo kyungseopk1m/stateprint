@@ -7,7 +7,6 @@ export interface Presence<Id extends RecordId> {
   present: boolean;
 }
 
-// Accept an exact generic ID as well as a server's wider string or number type.
 type LookupId<Id extends RecordId> = Id | (Id extends string ? string : number);
 
 export interface Lookup<Id extends RecordId> {

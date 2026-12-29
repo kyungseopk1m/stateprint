@@ -23,12 +23,10 @@ export class StateprintError extends Error {
     readonly report: CreationReport | MembershipReport | RemovalReport | UpdateReport,
     readonly missingBefore: readonly RecordId[] = [],
   ) {
-    // A large successful batch can bury the one failed ID in a test runner.
-    // Limit the text only. Keep each identifier whole and the report intact.
     const abbreviated = new Set<string>();
     function list(values: readonly RecordId[], source = 'error.report') {
       const items: string[] = [];
-      let remaining = 200 - 2; // Reserve the brackets.
+      let remaining = 200 - '[]'.length;
       for (const value of values) {
         if (items.length === 5) break;
         if (typeof value === 'string' && value.length > remaining) continue;

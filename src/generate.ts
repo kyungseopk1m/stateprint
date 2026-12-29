@@ -5,7 +5,6 @@ import { validateReader, type ReadHelper } from './read-helper.js';
 import type TS from 'typescript';
 
 function compiler(): typeof TS {
-  // TypeScript 7 no longer exports the JavaScript compiler API.
   for (const id of ['typescript', 'typescript5']) {
     try {
       if (require(id + '/package.json').name !== 'typescript') continue;
@@ -16,7 +15,7 @@ function compiler(): typeof TS {
       )
         return api;
     } catch {
-      // The alias allows projects to keep their own TypeScript version.
+      continue;
     }
   }
   throw new Error('Install the CLI compiler with npm install -D typescript5@npm:typescript@5.9.3');
@@ -68,8 +67,7 @@ function awaited(node?: TS.Statement) {
   if (ts.isCallExpression(call)) return call;
 }
 
-// Some helpers return the response for later assertions. A probe only
-// needs the awaited save and must never turn that response into a read.
+// A save helper can return a response used by a later assertion.
 function capturedCall(stmt: TS.Statement) {
   if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const) ||
     stmt.declarationList.declarations.length !== 1) return;
@@ -102,8 +100,7 @@ function role(call: TS.CallExpression | undefined, kind: string) {
     return target;
 }
 
-// Inline only locator chains whose arguments are independent of the original tab.
-// In particular, a nested locator in filter({ has }) would keep its old page.
+// A nested locator in filter({ has }) would still reference the original tab.
 function scopedLocator(expr: TS.Expression, locals: Map<string, TS.Expression>) {
   const seen = new Set<string>();
   function simple(n: TS.Node): boolean {
@@ -145,7 +142,6 @@ function scopedLocator(expr: TS.Expression, locals: Map<string, TS.Expression>) 
   return value && value !== 'page' ? value : '';
 }
 
-// Match the actual button, never a parent like #update-form.
 function actionTarget(expr: TS.Expression, locals: Map<string, TS.Expression>) {
   const seen = new Set<string>();
   let current: TS.Expression | undefined = expr;
@@ -178,7 +174,6 @@ function pair(
 
   function locator(expr: TS.Expression) {
     const target = ts.isIdentifier(expr) ? locals.get(expr.text) : expr;
-    // Rebind a simple file-local locator factory to the editor being inspected.
     if (options.explore && target) {
       const factory = /^(\w+)\(page\)\s*\./.exec(target.getText())?.[1];
       if (
@@ -321,7 +316,6 @@ function pair(
       edits.push(edit);
       continue;
     }
-    // A click or clear on the very next fill target only prepares that input.
     const next = awaited(lines[i + 1]);
     if (
       call &&
@@ -337,7 +331,6 @@ function pair(
     }
     if (start < 0) continue;
     if (!call) break;
-    // Playwright auto-waits for an actionable button on each tab.
     if (next && method(next) === 'click' && ts.isPropertyAccessExpression(next.expression)) {
       const button = next.expression.expression;
       if (
@@ -447,8 +440,6 @@ function pair(
 
 export type Hint = { editLine: number; save?: string; reopenHelper?: string };
 
-// A hint never authorizes a run. Only suggest the start of a complete group,
-// then let the regular generator validate the option combination.
 function groups(fn?: TS.Expression) {
   const found: Hint[] = [];
   if (!fn || !ts.isArrowFunction(fn) || !ts.isBlock(fn.body)) return found;
@@ -553,14 +544,12 @@ export function generate(
   if (matches.length !== 1)
     throw new Error('Select one test by its exact literal title with --title.');
   const target = matches[0]!;
-  // Only other test bodies are removed. Hooks and shared helpers still apply.
   for (const setup of pageSetup) {
     if (
       options.explore &&
       tests.some((other) => other !== target && other.pos < setup.pos && setup.end < other.end)
     )
       continue;
-    // A named module helper used only by discarded tests cannot configure this page.
     if (options.dom) {
       const owner = file.statements.find(
         (s) => ts.isFunctionDeclaration(s) && s.pos < setup.pos && s.end > setup.end,
@@ -704,8 +693,7 @@ export function generate(
     throw new Error('This editor needs a button after reload. Use --reopen with its exact name.');
   const replacement = render(header, plan, options, probe);
   const changes: { node: TS.Node; text: string }[] = [];
-  // A serial group skips its second test on the very failure we want to reproduce.
-  // Only change the enclosing group in the emitted, isolated regression file.
+  // A serial suite would skip the reverse order after a failure.
   if (probe && !probe.record && probe.cases.length > 1) {
     for (let node: TS.Node | undefined = target.parent; node; node = node.parent) {
       if (ts.isCallExpression(node) && node.expression.getText() === 'test.describe.serial')
@@ -815,8 +803,6 @@ function render(
         let savedButDifferent = false;
         try {
           await expect.poll(async () => {
-            // Give each form time to hydrate. Reopen a stale snapshot if the
-            // latest write is still missing. Never retry the write itself.
             savedButDifferent = false;
             const values = await spRead(tab);
             if (values.every((v, i) => v === expected[i])) return true;

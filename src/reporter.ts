@@ -16,7 +16,6 @@ const ambiguous = /['"/](?:close|remove|save|update|apply|submit)\b/i;
 const option = /getByRole\(['"](?:option|tab|checkbox|radio|menuitemcheckbox)['"]/i;
 const nextStep = /['"](?:continue|next)['"]/i;
 
-// Prefer an ambiguous candidate to calling a tab or an option a save.
 function saveButton(locator: string) {
   if (/\b(?:filters?|search)\b/i.test(locator)) return false;
   if (/getByRole\(['"]button['"]/i.test(locator))

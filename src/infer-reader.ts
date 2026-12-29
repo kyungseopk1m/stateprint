@@ -6,8 +6,6 @@ type Input = { value: string; toggle: boolean; text?: string; field: string };
 
 export type ReadAssertion = ReadSite & { args?: string[]; fields?: string[] };
 
-// Only follow one read through straight-line assertions after the selected save.
-// Never evaluate an expression or combine evidence from different calls.
 export function inferReader(
   ts: typeof TS,
   fn: TS.ArrowFunction,
@@ -162,7 +160,6 @@ export function inferReader(
   if (!helper || sensitive.test(helper) || (!report && /^(?:page|request|context)\./.test(helper)))
     return;
   if (aliases.has(helper.split('.')[0]!)) return;
-  // A noun can also name a small file-local wrapper around request.get.
   if (!(report && helper.endsWith('.saved')) && !readName(helper)) {
     const declaration = fn
       .getSourceFile()
@@ -200,8 +197,7 @@ export function inferReader(
     );
     if (matches.length !== 1) break;
     const [field, expected] = matches[0]!;
-    // A success flag or response version often equals an unrelated input.
-    // Require the locator to name the field for low-information values.
+    // A boolean or version number can match an unrelated field.
     if (
       input.toggle ||
       expected.startsWith('number:') ||
@@ -271,13 +267,11 @@ export function inferReader(
   }
 }
 
-// A spec may verify a read even when its editor cannot be replayed. Report
-// source locations only. This path must never supply a runnable reader.
+// Location hints alone cannot provide a runnable reader.
 export function findReadAssertion(ts: typeof TS, fn: TS.Expression | undefined, sensitive: RegExp) {
   if (!fn || !ts.isArrowFunction(fn) || !ts.isBlock(fn.body)) return;
   const sites = readSites(ts, fn.body, sensitive);
   if (!sites.length) return;
-  // Repeated checks of one helper point to its first call. They never share field evidence.
   const site = sites.every((s) => s.helper === sites[0]!.helper) ? sites[0] : undefined;
   const statements = fn.body.statements;
   const inputs: Input[] = [];

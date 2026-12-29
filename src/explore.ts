@@ -1,7 +1,8 @@
+import { specPath, writeSpec } from './spec-file.js';
 import { domPlan } from './dom-plan.js';
 import { runtimePlan, type Trace } from './runtime.js';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -141,9 +142,7 @@ export async function explore(input: string, options: Flags) {
   const entries = titles(source).filter(
     (t) => options.title === undefined || t.title === options.title,
   );
-  const sibling = (tag: string) =>
-    input.replace(/\.(?:spec|test|e2e)\.[jt]s$/, (suffix) => tag + suffix);
-  const output = (i: number, j: number) => sibling('.' + (i + 1) + '-' + (j + 1) + '.stateprint');
+  const output = (i: number, j: number) => specPath(input, `.${i + 1}-${j + 1}`);
   let interrupted = false;
   let baseline = 'not-run';
   let dom: string | undefined;
@@ -179,8 +178,8 @@ export async function explore(input: string, options: Flags) {
           dom = 'unsupported';
           if (link) {
             dom = 'inconclusive';
-            const spec = sibling('.' + tmp.slice(-6) + '.dom.stateprint');
-            writeFileSync(spec, link.observed, { flag: 'wx', mode: 0o600 });
+            const spec = specPath(input, `.${tmp.slice(-6)}.dom`);
+            writeSpec(spec, link.observed);
             try {
               const list = await play(spec, line, true);
               const check = list.ok ? await play(spec, line) : list;
@@ -189,8 +188,6 @@ export async function explore(input: string, options: Flags) {
                 blocked = check.reason ?? 'No unique matching save request.';
               else {
                 requested = link.trace.fields.join(',');
-                // Preserve earlier repeated fills when the original trace can
-                // isolate this pair. Otherwise use the checked, reduced form.
                 let isolated = false;
                 if (
                   trace &&
@@ -272,7 +269,6 @@ export async function explore(input: string, options: Flags) {
     ) {
       const { editLine, save, reopenHelper } = hints[0]!;
       if (!save || !options.save || save === options.save) {
-        // Prefer an existing start-line hint over replaying another helper.
         const choices: Partial<Hint>[] = [save ? { save } : {}];
         if (reopenHelper && !options.reopen && !options.reopenHelper)
           choices.push({ ...choices[0], reopenHelper });
@@ -424,7 +420,7 @@ export async function explore(input: string, options: Flags) {
       issues.push({ stage: 'list', reason: selection.reason! });
       return finish('inconclusive', 2);
     }
-    const spec = sibling('.' + dir.slice(-6) + '.stateprint');
+    const spec = specPath(input, '.' + dir.slice(-6));
     async function attempt(
       indices: [number, number],
       first: number,
@@ -436,7 +432,7 @@ export async function explore(input: string, options: Flags) {
         cases: [{ first, stale }],
         record: true,
       });
-      writeFileSync(spec, text, { flag: 'wx', mode: 0o600 });
+      writeSpec(spec, text);
       try {
         const listed = await play(spec, undefined, true);
         return !listed.ok || listOnly ? listed : await play(spec);
@@ -486,7 +482,7 @@ export async function explore(input: string, options: Flags) {
           cases: lost.map((o) => ({ first: o.first, stale: true })),
           record: false,
         });
-        writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
+        writeSpec(file, text);
         pair.file = file;
       }
     }

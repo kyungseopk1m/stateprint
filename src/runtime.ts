@@ -2,8 +2,6 @@ import type TS from 'typescript';
 
 export type Trace = { fields: number[]; save: number; external: boolean };
 
-// Only coordinates cross the runner boundary. Never interpret a locator or
-// value from reporter metadata as source code.
 export function runtimePlan(
   ts: typeof TS,
   file: TS.SourceFile,
@@ -68,8 +66,7 @@ export function runtimePlan(
     )
       return call.expression.expression.getText();
   };
-  // A local helper's steps point into its definition. Let the normal
-  // splitter validate the complete body, then require an exact line match.
+  // Local helper steps point to the definition, not the call site.
   const localHelpers = calls.filter(
     (c) =>
       c &&

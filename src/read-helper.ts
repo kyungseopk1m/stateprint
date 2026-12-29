@@ -45,8 +45,6 @@ export function readOptions(
   return reader;
 }
 
-// Only names retained in the generated test can be passed to a reader.
-// Never accept arbitrary expressions, calls or literals from the command line.
 export function validateReader(
   ts: typeof TS,
   reader: ReadHelper,

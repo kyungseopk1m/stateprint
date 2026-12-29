@@ -33,7 +33,6 @@ for (const mode of ['PATCH', 'PUT', 'two PATCH requests']) {
           close: (page) => page.close(),
         });
 
-        // This fixture deliberately overwrites a field when a stale form sends both.
         if (mode !== 'PATCH' && scenario.startsWith('stale')) {
           await expect(result).rejects.toMatchObject({
             code: 'OVERWRITTEN',

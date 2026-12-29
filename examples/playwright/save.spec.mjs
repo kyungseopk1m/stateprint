@@ -38,7 +38,7 @@ profileTest('the toast and saved name both pass despite the overwrite', async ({
   await action();
   const after = await read();
   expect(after.name).toBe('Sam');
-  expect(after.city).toBe('London'); // The stale form reverted Paris.
+  expect(after.city).toBe('London');
 });
 
 profileTest('a full Playwright comparison also catches the lost edit', async ({ editor }) => {
