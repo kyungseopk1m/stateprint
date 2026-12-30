@@ -116,7 +116,7 @@ function buttonInspector() {
       !el.closest('[aria-disabled="true"]') &&
       !el.closest('form,a,button,label,[role],[contenteditable],[inert],[hidden]') &&
       !el.querySelector('button,a,input,textarea,select,[role],[contenteditable]') &&
-      el.checkVisibility({ visibilityProperty: true });
+      el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
   }
   function buttonText(el: Element) {
     if (el instanceof HTMLInputElement) return el.value;
@@ -142,7 +142,7 @@ function buttonInspector() {
     const icon = el.firstElementChild;
     if (
       icon?.matches('i:empty:not([aria-hidden="true"])') &&
-      icon.checkVisibility({ visibilityProperty: true }) &&
+      icon.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true }) &&
       !el.matches('[aria-label],[aria-labelledby]')
     ) {
       const glyph = /^"([\ue000-\uf8ff])"$/.exec(getComputedStyle(icon, '::before').content);
@@ -197,7 +197,7 @@ function buttonInspector() {
   function proxy(el: Element | null, control: ReturnType<typeof toolbar>) {
     return !!control && el instanceof HTMLInputElement && el.type === 'submit' &&
       !el.matches('[name],[form],[formaction],[formmethod],[formenctype],[formtarget],[formnovalidate]') &&
-      !el.checkVisibility({ visibilityProperty: true }) && el.form === control.form &&
+      !el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true }) && el.form === control.form &&
       control.input.value === control.task;
   }
   function destination(el: Element) {
@@ -330,7 +330,7 @@ function listen({ buttons, label, grouped, destination, toolbar, proxy, saveSpan
             !el.matches('[aria-label],[aria-labelledby]') &&
             el.innerText.trim().replace(/\s+/g, ' ') === button)) &&
         !el.closest('[aria-hidden="true"]') &&
-        el.checkVisibility({ visibilityProperty: true }),
+        el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true }),
     );
     if (repeated && grouped(btn, selectors, 'form') && destination(btn))
       return { button, buttonScope: 'form', repeated: false };

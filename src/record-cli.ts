@@ -322,7 +322,13 @@ export async function record(args: string[]) {
     if (check) {
       stage = 'check-save';
       const result = await checkSave(context, url, driver, delay);
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        process.exitCode = 130;
+        const editStarted = result.status !== 'inconclusive' || result.editStarted;
+        return await finish('check-save interrupted' + (editStarted ? slow : '\nThe edit did not start.'), {
+          status: 'interrupted', stage, editStarted,
+        });
+      }
       process.exitCode = result.status === 'saved' ? 0 : result.status === 'inconclusive' ? 2 : 3;
       if (v.json) return console.log(JSON.stringify(result));
       if (result.status === 'inconclusive') {

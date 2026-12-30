@@ -52,11 +52,13 @@ text. Review it locally. The CLI does not copy browser state into the spec.
 - If your driver exports [`isRejected`](#identify-a-rejected-save-with-http-200),
   a refused stale save can now report `rejected` with exit 2. Without
   this opt-in check the same mismatch stays inconclusive.
-
 - Re-record native form submissions to get the new destination checks.
   Specs from 0.4.0 lack the `formPost` marker and skip these checks.
   If a development build recorded `formPost` without `formIdentity`,
   replay will block a form containing recognized IDs. Record it again.
+  If a hidden ID such as `form_build_id` changes on every page load,
+  the demonstration can save once but replay will block the next submission.
+  Use a separate Playwright test for forms with rotating IDs.
 - A change between scenarios stops the run before reset, even if both
   values appeared in the demonstration. An invalid scenario never triggers a reset.
 - A failed final check returns exit 2 at `verify` without writing a spec.
@@ -701,10 +703,12 @@ HTTP success alone says nothing about which values persisted.
 | `partial-save` | 3 | Some changed as expected and others stayed at their starting values. |
 | `not-saved` | 3 | None of the pending changes persisted. |
 | `inconclusive` | 2 | The evidence was insufficient or inconsistent. Check storage before retrying. |
+| `interrupted` | 130 | Ctrl+C stopped the check. A pending save may still finish. |
 
 An inconclusive report includes `reason` and `editStarted`. If
 `editStarted` is true, inspect the record before retrying, including
-after `EDIT_FAILED`. A false value means Stateprint did not call
+after `EDIT_FAILED`. An interrupt during `check-save` also reports
+`editStarted`. A false value means Stateprint did not call
 `edit`. It cannot undo changes made by your setup or read helper.
 
 A field already at its target is marked `already-matched` and contributes

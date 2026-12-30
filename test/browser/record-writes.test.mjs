@@ -155,7 +155,7 @@ test('ignores hidden Save buttons, tabs and buttons with different accessible na
     page.locator('form').evaluate((form) => {
       form.insertAdjacentHTML(
         'beforeend',
-        '<div hidden><button>Save</button></div><button role="tab">Save</button>' +
+        '<button style="visibility:hidden">Save</button><div hidden><button>Save</button></div><button role="tab">Save</button>' +
           '<button aria-label="Save address">Save</button>',
       );
     });
@@ -1712,4 +1712,15 @@ test('keeps the native submitter when a span forwards the click', async (t) => {
   const { recording } = await capture(context, url, editSpan, open, read);
   assert.equal(recording.span, undefined);
   assert.equal(recording.formPost, true);
+});
+
+test('blocks a rotating form build ID before replay writes', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  let visits = 0;
+  const open = page => page.locator('form').evaluate((form, visit) => {
+    form.insertAdjacentHTML('beforeend', '<input type="hidden" name="form_build_id" value="build-' + visit + '">');
+  }, ++visits);
+  const { recording } = await capture(context, url, edit, open, read);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /Blocked a form submission/);
+  assert.equal(writes(), 1);
 });

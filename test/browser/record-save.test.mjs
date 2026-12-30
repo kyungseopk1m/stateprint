@@ -155,6 +155,18 @@ export async function edit(page) {
   assert.equal(text.code, 3);
   assert.match(text.stdout, /partial-save.*Effect 1 .*saved.*Effect 2 .*unchanged/s);
   assert.doesNotMatch(text.stdout, /private|after|before|moved/);
+  writeFileSync(join(cwd, 'driver.mjs'), `
+export const saveCheck = {
+  id: 3, effects: { one: { name: 'after' }, two: { moved: true } }, identify: () => null,
+};
+export const read = () => ({ id: 3, name: 'before', moved: false });
+export async function edit() { process.emit('SIGINT'); }
+`);
+  const stopped = await cli('--check-save', '--json');
+  assert.equal(stopped.code, 130);
+  assert.deepEqual(JSON.parse(stopped.stdout), {
+    status: 'interrupted', stage: 'check-save', editStarted: true, readSource: 'helper', left: null,
+  });
 });
 
 test('keeps the editor open for a delayed second request', async t => {
