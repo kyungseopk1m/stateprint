@@ -75,6 +75,11 @@ If one click sends several writes, [draft a verification helper](https://github.
 from one save. Add checks for the record and side effects, then
 [resume without repeating the edit](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#resume-after-one-demonstration).
 
+If the editor sends requests before you click Save, the unreleased build on
+`main` can [inspect background activity](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#inspect-background-requests-before-editing)
+without calling your edit helper. It suggests a rule only for a recognized
+WordPress post lock. You decide which requests to exclude.
+
 If your app returns HTTP 200 when it refuses an edit, [check the rejection
 against storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#identify-a-rejected-save-with-http-200).
 

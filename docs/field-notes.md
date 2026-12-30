@@ -60,8 +60,16 @@ Check the payload in your own fixture. A heartbeat can carry other work.
 Never exclude the entire AJAX endpoint. The rule lets the matching
 request through and does not check whether the lock was renewed.
 
-With a local build installed, set `$EDITOR_URL` to the loopback edit URL
-and supply your own driver and disposable login:
+On `main` (unreleased), [inspect the idle editor](record.md#inspect-background-requests-before-editing)
+first. After reviewing the payload, we replaced the rule above with
+`wordpressPostLock('1')` from `stateprint/record`. Both versions counted
+one refresh and two save requests during the same 11.5-second wait before
+Save. Both generated one failing regression for the same stale edit.
+The inspection takes an additional page visit. Skip it if you already
+know the request and have checked its effects.
+
+Set `$EDITOR_URL` to your loopback admin URL without a query. Navigate to
+the post inside `open(page)`. Supply your own driver and disposable login:
 
 ```sh
 npx stateprint record "$EDITOR_URL" --run --driver edit.mjs --storage-state login.json \

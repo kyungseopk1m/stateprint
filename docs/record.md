@@ -780,6 +780,70 @@ still interrupt the check. The recording binds the rule by digest. Keep
 the export for resume and for the generated spec. An overly broad rule
 can hide an application write. See the [WordPress example](field-notes.md#wordpress).
 
+### Inspect background requests before editing
+
+On `main` (unreleased), use a disposable editor and a trusted opener.
+This separate check runs headless. It opens the page, calls the optional
+`open(page)` helper, observes the context for the specified number of
+milliseconds (1–60000) and closes the editor. It never calls `edit` or
+`read`. Loading the app can still cause writes, including a lock renewal.
+
+```sh
+npx stateprint record "$EDITOR_URL" --run --helpers edit.mjs --storage-state login.json --inspect-background 12000 --json
+```
+
+`writes` counts POST, PUT, PATCH and DELETE requests after opening, including
+other origins and frames. It excludes navigation and setup traffic before
+observation begins. A new document or changed URL stops the check. Exit 0 means observation completed. It says nothing
+about persistence. Zero writes can mean the window was too short.
+
+Pass a loopback URL without a query or fragment, such as
+`http://localhost:8080/wp-admin/`. Open the WordPress post from
+`edit.mjs` with your own post ID and authenticated browser state:
+
+```js
+export async function open(page) {
+  await page.goto(new URL('/wp-admin/post.php?post=1&action=edit', page.url()).href);
+  await page.locator('textarea.editor-post-text-editor').waitFor();
+}
+```
+
+In the [WordPress code editor](field-notes.md#wordpress), the result might be
+
+```json
+{"status":"observed","writes":1,"candidate":"wordpressPostLock"}
+```
+
+This is the only built-in suggestion. It requires the standard
+`/wp-admin/post.php?action=edit&post=…` editor and every observed write
+must match the same post's seven-field lock refresh. Any other request
+shape gives `candidate: null`. No request is automatically excluded.
+Review the full payload and confirm the refresh cannot save edits before
+adding this to the module that exports your independent `read` helper:
+
+```js
+import { wordpressPostLock } from 'stateprint/record';
+
+export const backgroundForm = wordpressPostLock('1');
+```
+
+Use your own post ID. This preset is for WordPress at the origin root,
+the post editor and a 10-second heartbeat. See the [exact match
+rules](field-notes.md#wordpress). For other apps, supply your own
+`backgroundForm`. Run the inspection again with that export to see
+`matched`, the number of observed writes matching your rule, instead
+of a suggestion. For each unmatched write, `mismatches` counts the first
+difference by category. Check the HTTP `method`, exact `destination`,
+request `source` (frame, redirect or transport), form `body` (encoding
+and size), `fields` (count, missing or duplicated names) or a `value`.
+An inaccessible request is `unavailable`. The report omits URLs, names
+and payloads. A match does not establish that exclusion is safe.
+
+In a test, use `inspectBackground(context, url, 12000, { open, backgroundForm })`
+from `stateprint/record` with a dedicated browser context. It returns the
+same counts and candidate without the CLI status. Use a separate run for
+recording. Writes outside the observation window remain untested.
+
 ### Resume after one demonstration
 
 Use this when you need time to review a group

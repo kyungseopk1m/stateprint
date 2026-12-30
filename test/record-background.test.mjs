@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backgroundRule } from '../dist/record-background.js';
+import { backgroundRule, wordpressPostLock } from '../dist/record-background.js';
 
 const origin = 'http://localhost';
 const form = { path: '/lock', fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ } };
@@ -19,18 +19,28 @@ test('binds a background rule to the complete form, origin and main frame', () =
     postData: () => 'action=heartbeat&id=42&tick=10',
   };
   assert.ok(rule.matches(request, page));
-  for (const change of [
-    { method: () => 'PUT' },
-    { url: () => origin + '/lock?save' },
-    { url: () => origin + ':3000/lock' },
-    { redirectedFrom: () => request },
-    { resourceType: () => 'document' },
-    { frame: () => ({}) },
-    { headers: () => ({ 'content-type': 'text/plain' }) },
-    { postData: () => request.postData() + '&id=42' },
-    { postData: () => request.postData() + 'x' },
-    { postData: () => 'action=heartbeat&id=42&id=42' },
-  ]) assert.equal(rule.matches({ ...request, ...change }, page), false);
+  for (const [reason, change] of [
+    ['method', { method: () => 'PUT' }],
+    ['destination', { url: () => origin + '/lock?save' }],
+    ['destination', { url: () => origin + ':3000/lock' }],
+    ['source', { redirectedFrom: () => request }],
+    ['source', { resourceType: () => 'document' }],
+    ['source', { frame: () => ({}) }],
+    ['body', { headers: () => ({ 'content-type': 'text/plain' }) }],
+    ['fields', { postData: () => request.postData() + '&id=42' }],
+    ['value', { postData: () => request.postData() + 'x' }],
+    ['fields', { postData: () => 'action=heartbeat&id=42&id=42' }],
+  ]) {
+    const changed = { ...request, ...change };
+    assert.equal(rule.matches(changed, page), false);
+    assert.equal(rule.mismatch(changed, page), reason);
+  }
   assert.equal(rule.digest, backgroundRule({ ...form, fields: { tick: /[0-9]+/, id: '42', action: 'heartbeat' } }, origin).digest);
   assert.throws(() => backgroundRule({ ...form, fields: { ...form.fields, tick: /./g } }, origin));
+});
+
+test('requires an explicit decimal post ID for a reviewed lock', () => {
+  for (const id of [0, 42, '0', '042', '', '1.0', ' 42', /42/, '42\n', '1'.repeat(21)])
+    assert.throws(() => wordpressPostLock(id), /post ID/);
+  assert.equal(wordpressPostLock('42').fields['data[wp-refresh-post-lock][post_id]'], '42');
 });

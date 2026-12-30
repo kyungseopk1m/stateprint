@@ -14,6 +14,7 @@ import type { VerifyWrites } from './record-batch.js';
 import { writeSpec } from './spec-file.js';
 import {
   capture,
+  inspectBackground,
   checkSave,
   leftover,
   replay,
@@ -105,6 +106,7 @@ export async function record(args: string[]) {
     allowPositionals: true,
     options: {
       run: { type: 'boolean' },
+      'inspect-background': { type: 'string' },
       'check-save': { type: 'boolean' },
       write: { type: 'string' },
       json: { type: 'boolean' },
@@ -123,7 +125,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -131,11 +133,16 @@ export async function record(args: string[]) {
     throw new Error('Use record <loopback-url> --run with disposable data.');
   if (Object.values(v).some((value) => typeof value === 'string' && !value.trim()))
     throw new Error('Options require non-empty values.');
+  const inspect = v['inspect-background'];
+  if (inspect && (!/^[1-9][0-9]*$/.test(inspect) || Number(inspect) > 60000 ||
+      v.driver || v.write || v.resume || v['draft-writes'] || v['save-recording'] ||
+      v['expect-status'] || v['settle-ms'] || v['check-save']))
+    throw new Error('Use --inspect-background with 1 to 60000 milliseconds and no edit or recording options.');
   const check = v['check-save'];
   if (check && (!v.driver || v.write || v.resume || v['draft-writes'] || v['save-recording'] || v['expect-status']))
     throw new Error('Use --check-save with --driver and no recording or output options.');
   if (v.driver && v.helpers) throw new Error('Choose either --helpers or --driver.');
-  if (!v.driver && !process.stdin.isTTY)
+  if (!inspect && !v.driver && !process.stdin.isTTY)
     throw new Error('Use a terminal for interactive recording or provide --driver for automation.');
   const delay = v['settle-ms'] === undefined ? undefined : settleDelay(Number(v['settle-ms']));
   const url = localUrl(positionals[0]!).href;
@@ -170,7 +177,7 @@ export async function record(args: string[]) {
     throw new Error('Export saveCheck and read for --check-save.');
   if (check && ['beforeSave', 'verifyWrites', 'backgroundForm', 'isRejected'].some(key => key in driver))
     throw new Error('Use only open, edit, read and saveCheck for --check-save.');
-  if (!check && driver?.saveCheck) throw new Error('Use --check-save with a saveCheck driver.');
+  if (!inspect && !check && driver?.saveCheck) throw new Error('Use --check-save with a saveCheck driver.');
   const edit = v.driver && !v.resume ? driver.edit : undefined;
   if (v.driver && !v.resume && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
   if (driver?.open != null && typeof driver.open !== 'function')
@@ -183,7 +190,7 @@ export async function record(args: string[]) {
     throw new Error('Export verifyWrites(responses, primary) with a read helper.');
   if (driver && 'beforeSave' in driver && typeof driver.beforeSave !== 'function')
     throw new Error('Export beforeSave(page) as a function.');
-  if (v.helpers && !driver.open && !driver.read && !driver.beforeSave)
+  if (v.helpers && !(inspect && driver.backgroundForm) && !driver.open && !driver.read && !driver.beforeSave)
     throw new Error('Export open(page), beforeSave(page) or read(request, url) for --helpers.');
   if (draft && (!driver?.read || driver.verifyWrites))
     throw new Error('Use --draft-writes with a read helper and no existing verifyWrites.');
@@ -193,7 +200,7 @@ export async function record(args: string[]) {
   const options = { open: !!driver?.open, blockWorkers, ignoreHTTPSErrors: !!v['ignore-https-errors'] };
   const saved = v.resume ? loadRecording(v.resume, url, options, delay) : undefined;
   const rule = backgroundRule(driver?.backgroundForm, new URL(url).origin);
-  if (rule && !driver?.read) throw new Error('Use a read helper with a background form.');
+  if (!inspect && rule && !driver?.read) throw new Error('Use a read helper with a background form.');
   if (saved) {
     if (rule?.digest !== saved.recording.background)
       throw new Error('Resume with the same background form.');
@@ -229,7 +236,7 @@ export async function record(args: string[]) {
   // Closing the context stops further saves. A second Ctrl+C exits at once.
   const stop = () => interrupt.abort();
   process.once('SIGINT', stop);
-  const browser = await chromium.launch({ headless: !!v.driver, handleSIGINT: false }).catch((error) => {
+  const browser = await chromium.launch({ headless: !!v.driver || !!inspect, handleSIGINT: false }).catch((error) => {
     process.off('SIGINT', stop);
     throw error;
   });
@@ -319,6 +326,23 @@ export async function record(args: string[]) {
   try {
     signal.throwIfAborted();
     context = await newContext();
+    if (inspect) {
+      stage = 'inspect-background';
+      const report = await inspectBackground(context, url, Number(inspect), driver);
+      signal.throwIfAborted();
+      if (v.json) return console.log(JSON.stringify({ status: 'observed', ...report }));
+      console.log('Write requests observed: ' + report.writes);
+      if (report.matched !== undefined) {
+        console.log('Matched the supplied background form: ' + report.matched);
+        for (const [reason, count] of Object.entries(report.mismatches ?? {}))
+          console.log('  Mismatch (' + reason + '): ' + count);
+        return;
+      }
+      console.log(report.candidate
+        ? 'Review the WordPress heartbeat payload before using wordpressPostLock from stateprint/record. No requests excluded.'
+        : 'No known background form identified.');
+      return;
+    }
     if (check) {
       stage = 'check-save';
       const result = await checkSave(context, url, driver, delay);
@@ -491,6 +515,12 @@ export async function record(args: string[]) {
     });
   } catch (e) {
     process.exitCode = signal.aborted ? 130 : 2;
+    if (inspect) {
+      const status = signal.aborted ? 'interrupted' : 'inconclusive';
+      const reason = e instanceof RecordingError ? e.message : 'Could not observe the editor.';
+      if (v.json) return console.log(JSON.stringify({ status, stage, ...(!signal.aborted && { reason }) }));
+      return console.log(signal.aborted ? 'Observation interrupted.' : reason);
+    }
     if (signal.aborted)
       return await finish(stage + ' interrupted' + slow, { status: 'interrupted', stage });
     if (e === cancelled) return await finish('cancelled', { status: 'cancelled', stage });

@@ -2,7 +2,7 @@ import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
 import { stateprint } from 'stateprint';
 import {
-  capture, checkSave, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict,
+  capture, checkSave, inspectBackground, wordpressPostLock, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict,
   type SaveDriver, type SaveReport,
 } from 'stateprint/record';
 import Summary = require('stateprint/summary');
@@ -90,3 +90,7 @@ const saveDriver: SaveDriver = {
 saveDriver.saveCheck.effects = { invalid: { tags: ['tag'] } };
 const saveReport: Promise<SaveReport> = checkSave(context, 'http://localhost/', saveDriver);
 void saveReport;
+
+inspectBackground(context, 'http://localhost', 12000, { backgroundForm: wordpressPostLock('42') });
+// @ts-expect-error The post ID must match a submitted string.
+wordpressPostLock(42);

@@ -9,7 +9,7 @@ import {
   type VerifyWrites,
   type WriteBatch,
 } from './record-batch.js';
-import { backgroundRule, type BackgroundForm } from './record-background.js';
+import { backgroundRule, observeBackground, type BackgroundForm } from './record-background.js';
 import { inspectSave, type SaveDriver, type SaveReport } from './record-save.js';
 import { wait } from './check.js';
 import { SaveMismatch, SaveRejected, type ObservedPair } from './record-mismatch.js';
@@ -19,6 +19,7 @@ import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 
 export type { SaveDriver, SaveReport } from './record-save.js';
 export { SaveRejected };
+export { wordpressPostLock } from './record-background.js';
 export { matchesWritePlan, reviewWrites } from './record-draft.js';
 
 type Field = { css: string; before: string; after: string };
@@ -88,6 +89,28 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   } catch (e) {
     await page.close();
     throw e;
+  }
+}
+
+export async function inspectBackground(
+  context: BrowserContext,
+  url: string,
+  duration: number,
+  { open, backgroundForm }: { open?: Opener; backgroundForm?: BackgroundForm } = {},
+) {
+  if (!Number.isInteger(duration) || duration < 1 || duration > 60000)
+    throw new RangeError('Observe for 1 to 60000 milliseconds.');
+  const target = localUrl(url);
+  const rule = backgroundRule(backgroundForm, target.origin);
+  const page = await visit(context, target.href, open).catch(() => {
+    throw new RecordingError('Could not open the editor for observation.');
+  });
+  try {
+    const report = await observeBackground(page, duration, rule);
+    if (!report) throw new RecordingError('The editor changed during observation.');
+    return report;
+  } finally {
+    await page.close().catch(() => {});
   }
 }
 
