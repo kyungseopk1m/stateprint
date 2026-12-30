@@ -149,7 +149,7 @@ export async function record(args: string[]) {
   if (driver && 'beforeSave' in driver && typeof driver.beforeSave !== 'function')
     throw new Error('Export beforeSave(page) as a function.');
   if (v.helpers && !driver.open && !driver.read && !driver.beforeSave)
-    throw new Error('Export open(page), read(request, url) or beforeSave(page) for --helpers.');
+    throw new Error('Export open(page), beforeSave(page) or read(request, url) for --helpers.');
   const interrupt = new AbortController();
   const { signal } = interrupt;
   // Closing the context stops further saves. A second Ctrl+C exits at once.

@@ -16,6 +16,9 @@ test('requires a usable helper before launching a browser', (t) => {
     ['export function edit() {}', /Export open.*or read/],
     ['export const open = 1', /Export open/],
     ['export const read = false', /Export read/],
+    ['export const beforeSave = true', /Export beforeSave/],
+    ['export function verifyWrites() {}', /Export verifyWrites.*read helper/],
+    ['export function read() {} export const verifyWrites = 1', /Export verifyWrites/],
   ]) {
     writeFileSync(join(cwd, 'helpers.mjs'), source);
     const result = spawnSync(
