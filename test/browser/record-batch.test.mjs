@@ -258,3 +258,94 @@ test('does not draft a helper for incomplete or failed saves', async (t) => {
     assert.equal(server.writes.length, 1);
   }
 });
+
+test('resumes only a matching reviewed draft and runs its spec without the recording', async (t) => {
+  const { cwd, run } = workspace(t);
+  const server = await startProfile('full');
+  t.after(server.close);
+  const driver = join(cwd, 'driver.mjs');
+  const file = join(cwd, 'checks.mjs');
+  const saved = join(cwd, 'edit.json');
+  const args = [resolve('dist/cli.js'), 'record', server.baseURL, '--run', '--driver', 'driver.mjs', '--json'];
+  const resume = (...extra) => run(...args, '--resume', 'edit.json', ...extra);
+  const hooks = draftDriver() + "export async function beforeSave(page) { await page.keyboard.press('Tab'); }";
+  writeFileSync(driver, hooks);
+  const result = await run(...args, '--draft-writes', 'checks.mjs', '--save-recording', 'edit.json');
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).recordingWritten, true);
+  assert.doesNotMatch(readFileSync(saved, 'utf8'), /private|query|preferences|theme|dark|driver.mjs/);
+  assert.doesNotMatch(result.stdout, /Ada|York|London/);
+  assert.match((await resume()).stderr, /reviewed verifyWrites/);
+  writeFileSync(driver, hooks.replace('export async function edit(page) {', 'export async function edit(page) { throw Error();') +
+    "\nexport { verifyWrites } from './checks.mjs';");
+  assert.match((await resume()).stderr, /reviewed verifyWrites/);
+  const reviewed = readFileSync(file, 'utf8').replace('plan, undefined', 'plan, ' + verifyWrites);
+  writeFileSync(file, reviewed.replace('id: "', 'id: "other'));
+  assert.match((await resume()).stderr, /reviewed verifyWrites/);
+  assert.equal(server.writes.length, 1);
+  writeFileSync(file, reviewed.replace(String(verifyWrites), '() => false'));
+  const rejected = await resume();
+  assert.equal(rejected.code, 2, rejected.stdout + rejected.stderr);
+  assert.match(JSON.parse(rejected.stdout).recovery, /restore the demonstrated state/);
+  assert.deepEqual(JSON.parse(rejected.stdout).left, ['original', 'demonstrated']);
+  assert.equal(server.writes.length, 2);
+  writeFileSync(file, reviewed);
+  assert.equal((await resume()).code, 2);
+  assert.equal(server.writes.length, 2);
+  await fetch(server.baseURL + '/profile', {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Ada', city: 'York' }),
+  });
+  const replayed = await resume('--write', 'lost.spec.ts');
+  assert.equal(replayed.code, 3, replayed.stdout + replayed.stderr);
+  assert.equal(JSON.parse(replayed.stdout).resumed, true);
+  assert.equal(server.writes.length, 14);
+  rmSync(saved);
+  const regression = await run(resolve('node_modules/playwright/cli.js'), 'test',
+    'lost.spec.ts', '--workers=1', '--reporter=json');
+  assert.equal(regression.code, 1, regression.stderr);
+  const report = JSON.parse(regression.stdout);
+  assert.equal(report.stats.unexpected, 2);
+  for (const entry of report.suites[0].specs)
+    assert.match(entry.tests[0].results[0].error.message, /OVERWRITTEN/);
+});
+
+test('resumes one write without edit and stops before saving if the starting pair changed', async (t) => {
+  const { cwd, run } = workspace(t);
+  const server = await startProfile();
+  t.after(server.close);
+  const driver = join(cwd, 'driver.mjs');
+  const saved = join(cwd, 'edit.json');
+  const args = [resolve('dist/cli.js'), 'record', server.baseURL, '--run', '--driver', 'driver.mjs', '--json'];
+  const save = (...extra) => run(...args, '--save-recording', 'edit.json', ...extra);
+  const resume = (...extra) => run(...args, '--resume', 'edit.json', ...extra);
+  const read = 'export async function read(api, url) { return (await api.get(url + "profile")).json(); }';
+  const edit = draftDriver().slice(draftDriver().indexOf('export async function edit'));
+  writeFileSync(driver, edit);
+  assert.match((await save()).stderr, /requires read/);
+  writeFileSync(driver, read + edit);
+  assert.equal((await save('--write', 'lost.spec.ts')).code, 1);
+  const result = await save();
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, 'recorded');
+  assert.equal((await save()).code, 1);
+  writeFileSync(driver, read);
+  const original = readFileSync(saved, 'utf8');
+  writeFileSync(saved, original.replace('York', 'private'));
+  const changed = await resume();
+  assert.match(changed.stderr, /unmodified/);
+  assert.doesNotMatch(changed.stderr, /private/);
+  writeFileSync(saved, original);
+  assert.match((await resume('--ignore-https-errors')).stderr, /same editor/);
+  assert.match((await resume('--settle-ms', '600')).stderr, /same editor/);
+  assert.match((await run(...args.with(2, server.baseURL + '/other'), '--resume', 'edit.json')).stderr, /same editor/);
+  assert.equal(server.writes.length, 1);
+  const ok = await resume();
+  assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).status, 'preserved');
+  const writes = server.writes.length;
+  const stale = await resume();
+  assert.equal(stale.code, 2, stale.stderr);
+  assert.equal(JSON.parse(stale.stdout).status, 'inconclusive');
+  assert.equal(server.writes.length, writes);
+});

@@ -6,7 +6,9 @@ import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises';
 import { SaveMismatch } from './record-mismatch.js';
 import { settleDelay } from './record-timing.js';
-import { draftWrites, observeWrites } from './record-draft.js';
+import { randomUUID } from 'node:crypto';
+import { encodeRecording, loadRecording } from './record-file.js';
+import { draftWrites, observeWrites, reviewed, reviewId } from './record-draft.js';
 import type { VerifyWrites } from './record-batch.js';
 import { writeSpec } from './spec-file.js';
 import {
@@ -104,6 +106,8 @@ export async function record(args: string[]) {
       json: { type: 'boolean' },
       driver: { type: 'string' },
       helpers: { type: 'string' },
+      'save-recording': { type: 'string' },
+      resume: { type: 'string' },
       'draft-writes': { type: 'string' },
       'settle-ms': { type: 'string' },
       'storage-state': { type: 'string' },
@@ -114,7 +118,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -133,8 +137,13 @@ export async function record(args: string[]) {
   if (draft && v.write) throw new Error('Choose either --draft-writes or --write.');
   if (draft && (!draft.endsWith('.mjs') || lstatSync(draft, { throwIfNoEntry: false })))
     throw new Error('Choose a new .mjs path for --draft-writes.');
-  const output = draft ?? v.write;
-  if (output) {
+  const save = v['save-recording'];
+  if ((save && v.write) || (v.resume && (draft || save)))
+    throw new Error('Use --save-recording when recording and --write when resuming.');
+  if (save && (!save.endsWith('.json') || lstatSync(save, { throwIfNoEntry: false })))
+    throw new Error('Choose a new .json path for --save-recording.');
+  for (const output of [draft ?? v.write, save]) {
+    if (!output) continue;
     const parent = dirname(resolve(output));
     if (!statSync(parent, { throwIfNoEntry: false })?.isDirectory())
       throw new Error('Choose an existing output directory.');
@@ -146,8 +155,8 @@ export async function record(args: string[]) {
     throw new Error('Writing a regression requires playwright/test. Install Playwright 1.38 or later.');
   const file = v.driver ?? v.helpers;
   const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
-  const edit = v.driver ? driver.edit : undefined;
-  if (v.driver && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
+  const edit = v.driver && !v.resume ? driver.edit : undefined;
+  if (v.driver && !v.resume && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
   if (driver?.open != null && typeof driver.open !== 'function')
     throw new Error('Export open(page) as a function.');
   if (driver && 'read' in driver && typeof driver.read !== 'function')
@@ -160,6 +169,18 @@ export async function record(args: string[]) {
     throw new Error('Export open(page), beforeSave(page) or read(request, url) for --helpers.');
   if (draft && (!driver?.read || driver.verifyWrites))
     throw new Error('Use --draft-writes with a read helper and no existing verifyWrites.');
+  if (save && (!driver?.read || driver.verifyWrites))
+    throw new Error('Saving a recording requires read and no existing verifyWrites.');
+  const blockWorkers = !!v['block-service-workers'];
+  const options = { open: !!driver?.open, blockWorkers, ignoreHTTPSErrors: !!v['ignore-https-errors'] };
+  const saved = v.resume ? loadRecording(v.resume, url, options, delay) : undefined;
+  if (saved) {
+    if (!driver?.read || !!saved.recording.beforeSave !== !!driver.beforeSave)
+      throw new Error('Resume with read and the original save hooks.');
+    if (saved.review ? !reviewed(driver.verifyWrites, saved.review) : driver.verifyWrites)
+      throw new Error('Use the reviewed verifyWrites from the matching draft for grouped writes only.');
+  }
+  let review: string | undefined;
   let source: string | undefined;
   let draftFailure: string | undefined;
   const collect: VerifyWrites = async (responses, primary) => {
@@ -168,7 +189,9 @@ export async function record(args: string[]) {
       draftFailure = plan;
       return false;
     }
-    source = draftWrites(plan);
+    const id = save ? randomUUID() : undefined;
+    if (id) review = reviewId(plan, id);
+    source = draftWrites(plan, id);
     return true;
   };
   const interrupt = new AbortController();
@@ -176,19 +199,18 @@ export async function record(args: string[]) {
   // Closing the context stops further saves. A second Ctrl+C exits at once.
   const stop = () => interrupt.abort();
   process.once('SIGINT', stop);
-  const browser = await chromium.launch({ headless: !!edit, handleSIGINT: false }).catch((error) => {
+  const browser = await chromium.launch({ headless: !!v.driver, handleSIGINT: false }).catch((error) => {
     process.off('SIGINT', stop);
     throw error;
   });
   let stage = 'setup';
   const slow = '\nA slow save may still finish after this check.';
   const cancelled = new Error('Cancelled.');
-  const blockWorkers = !!v['block-service-workers'];
   const newContext = () =>
     browser.newContext({
       ...(v['storage-state'] ? { storageState: v['storage-state'] } : {}),
       ...(blockWorkers && { serviceWorkers: 'block' as const }),
-      ignoreHTTPSErrors: !!v['ignore-https-errors'],
+      ignoreHTTPSErrors: options.ignoreHTTPSErrors,
     });
   let context: Awaited<ReturnType<typeof newContext>> | undefined;
   let captured: Awaited<ReturnType<typeof capture>> | undefined;
@@ -224,6 +246,14 @@ export async function record(args: string[]) {
       text += '\nInterrupted during the final read.';
       report = { ...report, status: 'interrupted' };
     }
+    if (saved) {
+      report = { ...report, resumed: true };
+      if (stage !== 'confirm' && [1, 2, 130].includes(Number(process.exitCode))) {
+        const recovery = 'Check all side effects and restore the demonstrated state before resuming.';
+        text += '\n' + recovery;
+        report = { ...report, recovery };
+      }
+    }
     if (blockWorkers) report = { ...report, serviceWorkers: 'block' };
     if (captured?.recording.matchedBy === 'response') report = { ...report, matchedBy: 'response' };
     if (captured?.recording.batch)
@@ -251,7 +281,7 @@ export async function record(args: string[]) {
     signal.throwIfAborted();
     context = await newContext();
     stage = 'record';
-    captured = await capture(
+    captured = saved ? { recording: saved.recording, target: saved.recording.path } : await capture(
       context,
       url,
       edit ??
@@ -264,32 +294,49 @@ export async function record(args: string[]) {
         }),
       driver?.open,
       driver?.read,
-      draft ? { verifyWrites: collect } : driver,
+      draft ? { verifyWrites: collect, beforeSave: driver.beforeSave } : driver,
     );
     const { recording } = captured;
     if (delay !== undefined) recording.settleMs = delay;
-    if (draft) {
+    if (draft || save) {
       stage = 'verify';
       left = await readLeft();
       signal.throwIfAborted();
       if (!left) throw new RecordingError(readFailure);
-      if (!source || !left.every((value) => value === 'demonstrated'))
-        throw new RecordingError('Could not confirm the demonstration. No draft written.');
-      stage = 'draft';
+      if ((draft && !source) || !left.every((value) => value === 'demonstrated'))
+        throw new RecordingError('Could not confirm the demonstration. No files written.');
+      stage = save ? 'recording' : 'draft';
+      let written = false;
       try {
-        writeSpec(draft, source);
+        const data = save && encodeRecording({ recording, options, ...(review && { review }) });
+        if (draft && source) {
+          stage = 'draft';
+          writeSpec(draft, source);
+          written = true;
+        }
+        if (save && data) {
+          stage = 'recording';
+          writeSpec(save, data);
+        }
       } catch {
         process.exitCode = 1;
-        return await finish('Could not create the draft after saving.', {
-          status: 'inconclusive', stage, written: false, reason: 'Could not create the draft after saving.',
+        const reason = 'Could not create the ' + stage + ' after saving.' +
+          (written ? ' The draft was created.' : '');
+        return await finish(reason, {
+          status: 'inconclusive', stage, written, reason, ...(save && { recordingWritten: false }),
         });
       }
+      if (save) return await finish(
+        'Saved a private recording with field values. ' + (draft ? 'Review the draft. ' : '') +
+          'Resume without resetting the record.',
+        { status: draft ? 'drafted' : 'recorded', written, recordingWritten: true, reviewRequired: !!draft },
+      );
       return await finish(
         'Drafted verifyWrites after one save. No scenarios ran. Review the draft and reset the record.',
         { status: 'drafted', written: true, reviewRequired: true },
       );
     }
-    if (!edit) {
+    if (!v.driver) {
       stage = 'confirm';
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
     }

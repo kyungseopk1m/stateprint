@@ -49,7 +49,8 @@ On `main` (unreleased), [reuse an existing opener or read helper](https://github
 while you edit by hand. The recorder rechecks each result after both editing tabs
 close. If the final read disagrees, it stops before writing a regression.
 If one click sends several writes, [draft a verification helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#draft-a-verification-helper)
-from one save, then add checks for the record and side effects.
+from one save. Add checks for the record and side effects, then
+[resume without repeating the edit](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#resume-after-one-demonstration).
 
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.

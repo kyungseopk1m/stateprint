@@ -1,7 +1,7 @@
 import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
 import { stateprint } from 'stateprint';
-import { capture, leftover, matchesWritePlan, replay, WriteConflict } from 'stateprint/record';
+import { capture, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict } from 'stateprint/record';
 import Summary = require('stateprint/summary');
 
 declare const context: BrowserContext;
@@ -62,3 +62,6 @@ const checkedPlan: Promise<boolean> = matchesWritePlan(responses, 0, {
     { method: 'POST', status: 204, signature: 'companion', signals: [] },
   ],
 });
+const reviewed = reviewWrites({ id: 'example', primary: 0, steps: [] },
+  (writes, primary) => writes[primary]?.ok() === true);
+reviewed(responses, 0);

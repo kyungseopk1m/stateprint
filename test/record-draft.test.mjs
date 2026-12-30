@@ -73,3 +73,19 @@ test('explains unavailable or oversized JSON without printing the response', asy
     assert.doesNotMatch(message, /private/);
   }
 });
+
+test('a reviewed plan still requires matching responses and explicit application approval', async () => {
+  const responses = [companion, save];
+  const plan = { ...await observeWrites(responses, 1), id: 'one' };
+  const { reviewWrites } = await import('stateprint/record');
+  const { reviewId, reviewed } = await import('../dist/record-draft.js');
+  const id = reviewId(plan, plan.id);
+  assert.equal(reviewed(reviewWrites(plan, undefined), id), false);
+  assert.equal(reviewed(reviewWrites({ ...plan, primary: 0 }, () => true), id), false);
+  for (const result of [false, 'true', undefined, true]) {
+    const check = reviewWrites(plan, async () => result);
+    assert.equal(reviewed(check, id), true);
+    assert.equal(await check(responses, 1), result === true);
+    assert.equal(await check([response({ error: true }), save], 1), false);
+  }
+});

@@ -549,6 +549,71 @@ a late request doesn't escape observation.
 By default the match only describes the submitted data. The recorder stops without
 replaying either request or writing a regression.
 
+### Resume after one demonstration
+
+On `main` (unreleased), use this when you need time to review a group
+of writes. Keep the disposable fixture isolated between commands. Use a
+driver with `edit` and a read-only [storage check](#cross-check-a-saved-record)
+but no `verifyWrites`. For a manual edit, use `--helpers` instead.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --driver edit.mjs \
+  --draft-writes checks.mjs --save-recording edit.json
+```
+
+This saves once and stops. **Do not reset the record.** Check the
+[generated plan](#draft-a-verification-helper), including the target
+record and the effect of every request. In this version of the draft,
+replace `undefined` in `reviewWrites(plan, undefined)` with a function.
+For example, if a profile update also saves preferences, import your own
+`readPreferences` and use a check like this in `checks.mjs`:
+
+```js
+export const verifyWrites = reviewWrites(plan, async (responses, primary) => {
+  const profile = responses[primary].request().postDataJSON();
+  return profile.id === 42 && (await readPreferences(42)).theme === 'dark';
+});
+```
+
+In `edit.mjs`, add `export { verifyWrites } from './checks.mjs';` without
+wrapping it. Keep the same `read`, `open` and `beforeSave` helpers.
+Check identity and any required starting conditions in `read` too.
+The CLI checks that the draft matches and has a callback before launching
+Chromium. The callback itself runs **after** each group of requests.
+It must return `true` for the group to pass.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --driver edit.mjs \
+  --resume edit.json --write tests/lost.spec.ts
+```
+
+Resume skips `edit`. Use the same URL, login, service worker and HTTPS
+settings. Supply storage state again if needed. The recording retains the
+settle delay. Before the first replay save, the editor and storage must
+still show both demonstrated values. This does not detect a different
+record with identical values or an unrelated change. A failed or completed
+run can leave the data changed. This is not a checkpoint between scenarios.
+
+If a callback fails, a write may already have succeeded. Wait for any
+pending requests, inspect storage and all side effects, then fix the
+check. Only retry after restoring the whole fixture to its state **after
+the demonstration**. If you cannot verify that state, start over on a
+fresh fixture. A changing token in a companion request can invalidate
+the plan even when the application accepted the save.
+
+Keep the new JSON file private and out of version control. It contains the
+editor URL, write path, selectors, button label, field names and **both sets of values**
+in plain text. It can also include sensitive request and form identity hashes.
+Use only your own trusted local recordings. The checksum
+detects accidental edits, not forgery. Keep both helper modules for the
+generated test and delete the recording when done. The test embeds the
+recorded values and does not read this file.
+
+For a single request, omit `--draft-writes` and skip the helper review.
+Prefer a single ordinary run unless you need to pause. With `--json`,
+saving reports `recordingWritten: true` and status `recorded` (single)
+or `drafted` (group). A resumed comparison reports `resumed: true`.
+
 ### Draft a verification helper
 
 On `main` (unreleased), start with a driver that exports `edit` and
@@ -587,6 +652,10 @@ declared body exceeds 262144 bytes or the decoded text exceeds 262144
 characters. A form navigation can discard a previous JSON response
 before Playwright reads it. In that case check the reported write number
 and provide a manual helper that verifies the effect in storage.
+
+### Run a draft without a saved recording
+
+Skip this section if you used `--save-recording`. Follow the [resume instructions](#resume-after-one-demonstration) instead.
 
 The generated function returns `false` until you replace its **last**
 return with an independent check. For a profile save that also writes

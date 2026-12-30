@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import type { Response } from 'playwright';
-import { writeFingerprint } from './record-batch.js';
+import { writeFingerprint, type VerifyWrites } from './record-batch.js';
 
 const flags = ['ok', 'success', 'value', 'result', 'status'] as const;
 
@@ -69,17 +69,39 @@ export async function matchesWritePlan(
   return isDeepStrictEqual(actual, plan);
 }
 
-export function draftWrites(plan: WritePlan) {
-  return `import { matchesWritePlan } from 'stateprint/record';
+const reviewKey = Symbol.for('stateprint.review.v1');
 
-const plan = {
+export function reviewId(plan: WritePlan, id: string) {
+  return createHash('sha256').update(JSON.stringify([id, plan.primary, plan.steps])).digest('hex');
+}
+
+export function reviewWrites(plan: WritePlan & { id: string }, check: VerifyWrites | undefined): VerifyWrites {
+  if (typeof check !== 'function') return () => false;
+  const verify: VerifyWrites = async (responses, primary) =>
+    await matchesWritePlan(responses, primary, { primary: plan.primary, steps: plan.steps }) &&
+    await check(responses, primary) === true;
+  return Object.defineProperty(verify, reviewKey, { value: reviewId(plan, plan.id) });
+}
+
+export function reviewed(verify: VerifyWrites | undefined, id: string) {
+  return !!verify && Reflect.get(verify, reviewKey) === id;
+}
+
+export function draftWrites(plan: WritePlan, id?: string) {
+  const source = `import { ${id ? 'reviewWrites' : 'matchesWritePlan'} } from 'stateprint/record';
+
+const plan = {${id ? '\n  id: ' + JSON.stringify(id) + ',' : ''}
   primary: ${plan.primary},
   steps: [
 ${plan.steps.map((step) => '    ' + JSON.stringify(step) + ',').join('\n')}
   ],
 };
 
-export async function verifyWrites(responses, primary) {
+`;
+  if (id) return source + `// Replace undefined with a check of the target record and side effects.
+export const verifyWrites = reviewWrites(plan, undefined);
+`;
+  return source + `export async function verifyWrites(responses, primary) {
   if (!(await matchesWritePlan(responses, primary, plan))) return false;
   // Check the target record and side effects before approving the save.
   return false;
