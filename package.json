@@ -1,6 +1,6 @@
 {
   "name": "stateprint",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Check for lost saves, missing records and unintended deletions in Playwright tests.",
   "type": "commonjs",
   "exports": {

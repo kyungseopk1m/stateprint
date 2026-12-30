@@ -1,6 +1,6 @@
 # Field notes from local editors
 
-These local runs used the unreleased [recorder](record.md) on `main`.
+These local runs used the [recorder](record.md) during development of 0.5.0.
 They describe specific fixtures and editor settings. They do not establish
 a bug in every installation of an application.
 

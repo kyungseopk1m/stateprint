@@ -7,8 +7,8 @@ To [check a compound save once](#check-a-compound-save-once), use
 webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
-[Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
-On `main` (unreleased), recording and replay require Playwright 1.34 or later.
+[Install Stateprint 0.5.0 or later](../README.md#installation) in your test project.
+Recording and replay require Playwright 1.34 or later.
 Stateprint checks for `locator.and()` before navigating to the editor.
 The demo and `--write` require Playwright 1.38 or later for the test runner.
 The CLI loads `playwright` and the
@@ -44,9 +44,7 @@ Never record secrets or personal data. The optional new spec includes the URL,
 write path, field names, selectors and **both old and new values** in plain
 text. Review it locally. The CLI does not copy browser state into the spec.
 
-## Upgrading from 0.4.0 to the next release
-
-These changes on `main` are planned for 0.5.0.
+## Upgrading from 0.4.0 to 0.5.0
 
 - Use [`--check-save`](#check-a-compound-save-once) to measure a single
   compound action. Keep the `saveCheck` export in a dedicated driver.
@@ -70,17 +68,15 @@ These changes on `main` are planned for 0.5.0.
 
 ## Try the demo
 
-On `main` (unreleased), you can try the recorder before connecting your own app.
-These commands use a fresh checkout of this repository.
+You can try the recorder before connecting your own app.
+In your test project, run
 
 ```sh
-npm ci
-npm run build
+npm install -D stateprint playwright
 npx playwright install chromium
-node dist/cli.js demo
+npx stateprint demo
 ```
 
-With this build installed in a Playwright project, use `npx stateprint demo`.
 The command starts an in-memory profile editor on a random loopback port.
 It records one edit with a read helper, checks both save orders and generates
 `lost.spec.ts` in a temporary directory. Two failures are expected on the first run.
@@ -101,7 +97,7 @@ Use [record](#record-one-edit) with disposable data to test your own app.
 
 ## Edit by hand with existing helpers
 
-On `main` (unreleased), pass `--helpers` to open a dialog or cross-check
+Pass `--helpers` to open a dialog or cross-check
 the saved record without scripting the edit. For example, an existing
 module might export both functions. Either one is enough.
 
@@ -157,8 +153,8 @@ for a reliable ready marker. Stateprint waits briefly for blank fields, but
 a placeholder value can appear before the real data. The generated spec imports that opener from the driver.
 Keep the module free of top-level side effects.
 
-If your editor commits input on blur, export `beforeSave(page)` on
-`main` (unreleased). Replay calls it after filling and before checking
+If your editor commits input on blur, export `beforeSave(page)`.
+Replay calls it after filling and before checking
 the button, including during resets. Call the same helper yourself in
 `edit` before clicking Save. It must finish within eight seconds and
 must not save or change either field.
@@ -262,7 +258,7 @@ invalidate the comparison.
   A draft file creation failure after the demonstration reports
   `status: "inconclusive"`, `stage: "draft"` and `written: false`.
 
-On `main` (unreleased), the recorder closes both editing tabs and checks
+The recorder closes both editing tabs and checks
 the result again in a fresh tab, including the read helper if supplied.
 This applies to preserved edits and apparent overwrites in both orders.
 A mismatch stops replay before the next reset. The CLI checks the starting
@@ -322,7 +318,7 @@ test to assert the expected rejection and the retained data. No existing file is
 
 ### When a save returns HTTP 200 but a field differs
 
-On `main` (unreleased), `FIRST_SAVE_MISMATCH` and `SECOND_SAVE_MISMATCH`
+`FIRST_SAVE_MISMATCH` and `SECOND_SAVE_MISMATCH`
 include a comparison from the check that stopped the run. For example,
 a stale tab submits the second field and the app returns HTTP 200.
 The first field has the expected value, but the second still holds the
@@ -359,8 +355,8 @@ retry the save or generate a regression.
 
 ### Identify a rejected save with HTTP 200
 
-Some apps send a validation error with HTTP 200. On `main` (unreleased),
-export `isRejected` alongside a [read helper](#cross-check-a-saved-record)
+Some apps send a validation error with HTTP 200.
+Export `isRejected` alongside a [read helper](#cross-check-a-saved-record)
 in the driver or helper module. Check a signal specific to the failed
 operation. For example, if your API returns an explicit error code:
 
@@ -450,7 +446,7 @@ Click a button whose name starts with Save, Update, Apply or Submit.
 Do not click other buttons during the demonstration, including inputs
 with `type="button"`. Use an [open helper](#edit-by-hand-with-existing-helpers) for setup.
 
-On `main` (unreleased), the recorder can distinguish two Save buttons.
+The recorder can distinguish two Save buttons.
 It keeps the clicked button's unique `data-testid` or a unique, simple
 `id`, even if only one Save is visible. It skips identifiers that look
 sensitive. To avoid common generated IDs, a button ID must start with
@@ -468,7 +464,7 @@ button to appear. If no button with that name is visible until you edit, the che
 runs after filling the fields. If another Save is already visible, the
 marked button must also be present on the next visit.
 
-On `main` (unreleased), the recorder checks that Playwright's button
+The recorder checks that Playwright's button
 has the same label it observed during the demonstration. It stops
 if the labels disagree. This can happen when an icon contributes to the
 accessible name. During replay it checks both field values
@@ -479,7 +475,7 @@ ready. It cannot undo writes triggered earlier, such as on blur or
 mousedown. A matching label alone cannot tell whether the button still
 performs the same action.
 
-On `main` (unreleased), if each section has an Update button, edit two fields in
+If each section has an Update button, edit two fields in
 one `fieldset` and use its Update button. Without a usable button
 identifier, the recorder uses that fieldset if
 all three controls share a form and the same nearest fieldset. Its only
@@ -498,7 +494,7 @@ recorded button as submitter. Replay checks the transport, destination,
 identifiers and edited values before sending.
 It stops if the fields and button no longer belong to the same form.
 
-On `main`, a standalone `span` can also trigger a save. It needs a visible
+A standalone `span` can also trigger a save. It needs a visible
 Save, Update, Apply or Submit label and a unique, stable ID containing one
 of those words, such as `album-save`. Use a [read helper](#cross-check-a-saved-record).
 The recorder accepts only a single form-encoded XHR POST with both fields
@@ -585,7 +581,7 @@ controls and dynamic selectors can prevent a match. Except for a verified
 conflict retry or a [verified group](#when-one-click-sends-multiple-writes),
 additional same-origin writes on the demonstration tab or
 any replay tab stop the check.
-Monitoring starts after navigation and `open`. On `main` (unreleased) it
+Monitoring starts after navigation and `open`. It
 also covers the fresh tabs that check the demonstration and the final
 state. These tabs close as soon as the read finishes. With a read helper,
 the final storage check follows the configured delay. A write observed in either
@@ -605,7 +601,7 @@ message or saves after a delay.
 
 ## Check a compound save once
 
-Use `--check-save` on the unreleased build when one edit changes multiple
+Use `--check-save` when one edit changes multiple
 parts of a record through separate requests. For example, renaming an
 album and moving it can issue two POSTs. Replaying the edit may skip
 the move because the parent has already changed. This mode opens the
@@ -728,7 +724,7 @@ A button can save preferences first and profile details second. Even when
 only the second request includes both edited values, the first can overwrite
 a preference changed in another tab.
 
-On `main` (unreleased), the recorder reports the order of writes on the
+The recorder reports the order of writes on the
 demonstration tab. For example, a form might submit once and the next
 page might send another request.
 
@@ -755,7 +751,7 @@ replaying either request or writing a regression.
 
 ### Separate a background form from a save
 
-On `main`, a driver or helper module can export `backgroundForm` alongside
+A driver or helper module can export `backgroundForm` alongside
 `read`. Use this only after you have verified that the matching request
 cannot edit either field or perform part of the save.
 
@@ -782,7 +778,7 @@ can hide an application write. See the [WordPress example](field-notes.md#wordpr
 
 ### Resume after one demonstration
 
-On `main` (unreleased), use this when you need time to review a group
+Use this when you need time to review a group
 of writes. Keep the disposable fixture isolated between commands. Use a
 driver with `edit` and a read-only [storage check](#cross-check-a-saved-record)
 but no `verifyWrites`. For a manual edit, use `--helpers` instead.
@@ -847,7 +843,7 @@ or `drafted` (group). A resumed comparison reports `resumed: true`.
 
 ### Draft a verification helper
 
-On `main` (unreleased), start with a driver that exports `edit` and
+Start with a driver that exports `edit` and
 [`read`](#cross-check-a-saved-record), without `verifyWrites`. Use the same
 disposable fixture you plan to replay. For a manual demonstration, use
 `--helpers` with `read` instead of `--driver`.
@@ -922,7 +918,7 @@ npx stateprint record http://localhost:3000/profile --run --driver edit.mjs --wr
 
 ### Verify a group of writes
 
-On `main` (unreleased), if you know what every request should do, add
+If you know what every request should do, add
 `verifyWrites` alongside [`read`](#cross-check-a-saved-record) in your driver
 or helper module. The app still makes all requests with one click.
 Stateprint never sends a selected request in isolation.

@@ -11,8 +11,7 @@ and after one action in your Playwright test.
 In a local WordPress test, saving the title from an older tab reverted
 the body. Saving in the opposite order kept both edits. Stateprint
 generated one regression for the failing order.
-[See the requests, database checks and examples from real editors](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md)
-using the unreleased recorder on `main`.
+[See the requests, database checks and examples from real editors](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md).
 
 ## Installation
 
@@ -24,14 +23,16 @@ Requires Node.js 22 or later. The assertion library includes TypeScript types an
 For a single value, Playwright's `expect.poll` is often enough. Use Stateprint
 when you also need to check what a write left untouched.
 
-The recorder, reporter, `explore` and `concurrentEdit` require Stateprint 0.4.0 or later.
+Already using 0.4.0? [Review the recorder changes in 0.5.0](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#upgrading-from-040-to-050).
 
 ## Try a lost update locally
 
-The demo requires the unreleased build on `main`. Install Playwright 1.38
-or later and Chromium in your test project. With that build installed, run
+Use Stateprint 0.5.0 or later with Playwright 1.38 or later.
+From your test project, run
 
 ```sh
+npm install -D playwright
+npx playwright install chromium
 npx stateprint demo
 ```
 
@@ -44,7 +45,7 @@ The app uses synthetic data and removes the temporary tests when it finishes.
 ## Check a compound save (experimental)
 
 When a single click renames an album and moves it, one change can stick
-while the other fails. On `main` (unreleased), [check both changes in
+while the other fails. [Check both changes in
 storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#check-a-compound-save-once)
 with a driver that identifies the record, requests and expected fields.
 
@@ -66,7 +67,7 @@ to check for stale browser data. Playwright's HTML report can show field
 values, so use the [replay summary](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#share-a-replay-result)
 to share results.
 
-On `main` (unreleased), [reuse an existing opener or read helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#edit-by-hand-with-existing-helpers)
+[Reuse an existing opener or read helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#edit-by-hand-with-existing-helpers)
 while you edit by hand. The recorder rechecks each result after both editing tabs
 close. If the final read disagrees, it stops before writing a regression.
 If one click sends several writes, [draft a verification helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#draft-a-verification-helper)
@@ -74,8 +75,7 @@ from one save. Add checks for the record and side effects, then
 [resume without repeating the edit](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#resume-after-one-demonstration).
 
 If your app returns HTTP 200 when it refuses an edit, [check the rejection
-against storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#identify-a-rejected-save-with-http-200)
-with the unreleased recorder.
+against storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#identify-a-rejected-save-with-http-200).
 
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.
