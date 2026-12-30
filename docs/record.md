@@ -28,7 +28,8 @@ npx stateprint record http://localhost:3000/profiles/42 --run --write tests/lost
 3. A new editor must show both changes. The terminal then lists the two
    fields with their old and new values, the button and the write URL.
    Type `y` or `yes` to continue. Press Enter without an answer to stop
-   before replay. The URL is shown in full, including any query.
+   before replay. The URL is shown in full, including any query. When
+   resuming, only the write path is available.
 4. Leave the browser alone while Stateprint tries both save orders. This
    saves the record up to 12 more times. A generated regression for both
    directions saves it up to 6 times in **one project with no retries or repeats**.
@@ -431,6 +432,15 @@ before clicking. If the section's button appears only after editing,
 buttons in other sections do not affect that check. Keep the action in
 that section consistent across visits.
 
+If **different forms** have identically named buttons, the recorder can
+use the form containing both fields. The same restrictions on the single
+submit button apply. The form must use `method="post"`. The submission
+must be a native POST or, with a read helper, a form-encoded XHR POST to
+the form action. For XHR, the app must cancel the submit event with the
+recorded button as submitter. Replay checks the transport, destination,
+identifiers and edited values before sending.
+It stops if the fields and button no longer belong to the same form.
+
 For a POST navigation, demonstrate a native submit button with a stable
 form destination. The submit event must reach the window with the
 original submit button still attached and must not be cancelled. If the
@@ -440,16 +450,26 @@ own save helper.
 For new recordings of native form POSTs, replay checks the effective method,
 origin and path before clicking, including button overrides. It also checks
 for changes to the action during the click and at form submission.
-Native form POST destinations with a query are rejected because the
-query could identify a different record.
+With a read helper, the form action can include a stable query. Stateprint
+stores a SHA-256 digest of the exact query, including parameter order.
+A changed or missing query stops replay. The editor URL still cannot
+include a query. Use `open` to navigate from a local starting page.
+
+A toolbar can also submit a form through a temporary hidden submit input.
+This requires one POST, a read helper, a separate Save button whose parent declares
+a `task` such as `category.apply` or `category.save`, and a matching hidden
+`task` in the form containing both edits. The demonstration must click
+the unnamed submit input during the toolbar click. Replay checks the
+toolbar action and the outgoing task. The recording includes the task name.
 
 For a recorded native form POST, replay also checks the outgoing request
 through Playwright routing just before the save click. It allows one
-top-level POST matching the recorded origin and path, without a query.
+top-level POST matching the recorded origin, path and query.
 If a script replaces that submission with a different POST, replay blocks
 the intercepted request. Until the destination page opens, a cross-origin
-write from the form tab also stops replay. Disable analytics that send
-requests on Save. The guard cannot tell those requests apart from a
+write from the form tab also stops replay. For a scoped XHR, the guard
+continues to block cross-origin writes even if a script navigates after saving.
+Disable analytics that send requests on Save. The guard cannot tell those requests apart from a
 scripted submission to another site. Loading an iframe with GET is fine.
 Routing disables the HTTP cache. Replay stops if
 a service worker controls the editor.
@@ -466,11 +486,11 @@ as rotating CSRF tokens are free to change unless their names also match.
 This guard applies to intercepted requests from the replaying form tab.
 It does not protect the original demonstration, setup, other tabs,
 redirect chains, requests rewritten by other route handlers or edits
-recorded as JavaScript requests. Cookies and application-specific keys may
-select another record even when the identifiers match. For those cases
+recorded as JavaScript requests outside the scoped XHR case. Cookies and
+application-specific keys may select another record even when the identifiers match. For those cases
 use a save helper that checks the record identity before sending.
 
-If buttons share a name and neither an identifier nor a fieldset
+If buttons share a name and no identifier, fieldset or form
 distinguishes them, the recorder stops. Give the intended button a
 stable, non-sensitive `data-testid` or a simple `id`.
 
@@ -714,18 +734,25 @@ the helpers on every save. The JSON report includes `writesPerSave`.
 
 - Use two to four same-origin writes from the main frame. Exactly one
   request must carry both edits. Each companion must be a successful
-  fetch or XHR with JSON or URL-encoded top-level strings. Multipart
-  companions stop recording because the boundary changes between saves.
-  All fetch and XHR responses in a group, including the primary one,
-  must be 2xx. Only native forms can redirect in a group.
+  fetch or XHR with JSON or URL-encoded top-level strings, or a plain
+  multipart form with distinct text fields. Multipart companions are
+  limited to 256 KiB. Files, extra part headers and repeated names stop
+  recording. The multipart boundary can change between requests.
+  Fetch and XHR responses in a group must be 2xx with one exception.
+  A multipart companion can return a 302 followed by a same-origin GET
+  with HTTP 200 and HTML content. Stateprint checks only the landing
+  response headers. A successful redirect can still lead to an error
+  or login page. Verify the destination and stored side effects in your
+  helper. Replay compares a digest of the multipart response statuses
+  and redirect URLs with the demonstration, even for handwritten checks.
   Companion keys and values must not overlap the two edits. Split updates,
   retries and ambiguous groups stop the check.
 - Disable external analytics. Replay blocks cross-origin writes from the
   saving tab during a group, including after a fetch-based save. A native
   form can load a new page whose own requests fall outside this check.
 - Replay compares the order, method, path, query, media type and resource
-  type, plus each companion's exact request body. Changing timestamps
-  or rotating tokens in those values can stop replay. The spec contains
+  type, plus each companion's request body (except multipart boundaries).
+  Changing timestamps or rotating tokens in those values can stop replay. The spec contains
   SHA-256 digests of this information. Treat it as sensitive.
 - A native form may submit after a script clicks the same button again
   with the same two edits. Navigation can make earlier response bodies

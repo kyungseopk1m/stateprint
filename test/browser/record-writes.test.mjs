@@ -1174,7 +1174,7 @@ for (const mode of ['query', 'no submitter']) {
         button.form.requestSubmit();
       };
     }, mode);
-    await assert.rejects(capture(context, url, edit, open, read), /native form POST/);
+    await assert.rejects(capture(context, url, edit, open, mode === 'query' ? undefined : read), /native form POST/);
     assert.equal(writes(), 1);
   });
 }
@@ -1456,4 +1456,155 @@ test('ignores the glyph of a hidden icon on a Save button', async (t) => {
   const { recording } = await capture(context, url, edit, open, read);
   assert.equal(recording.button, 'Save');
   await replay(context, recording, 'serial:first', open, read);
+});
+
+test('pins the complete form query without saving it in the recording', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const target = (search) => (page) => page.locator('form').evaluate((form, query) => {
+    form.action = '/save' + query;
+  }, search);
+  const open = target('?mode=profile&id=42&id=private');
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.match(recording.formQuery, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(recording), /private|mode=|profile/);
+  for (const query of ['', '?mode=profile&id=42', '?mode=profile&id=private&id=42']) {
+    await assert.rejects(replay(context, recording, 'serial:first', target(query), read), /form destination/);
+  }
+  const late = async (page) => {
+    await open(page);
+    await page.locator('form').evaluate((form) => {
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        form.action = '/save?mode=profile&id=43';
+        form.submit();
+      };
+    });
+  };
+  await assert.rejects(replay(context, recording, 'serial:first', late, read), /Blocked a form/);
+  assert.equal(writes(), 1);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+function separateForms(mode) {
+  return (page) => page.locator('form').evaluate((form, mode) => {
+    form.insertAdjacentHTML('beforebegin', '<form action="/other" method="post"><button>Save</button></form>');
+    if (mode === 'split') form.before(form.querySelector('textarea'));
+    if (mode === 'native') return;
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', mode === 'other' ? '/other' : form.action);
+      xhr.send(new URLSearchParams(new FormData(form)));
+    };
+  }, mode);
+}
+
+async function editScoped(page) {
+  await page.getByTestId('heading').fill('Final');
+  await page.locator('textarea').fill('Three\nFour');
+  await page.locator('form:has(textarea) button').click();
+}
+
+for (const mode of ['native', 'xhr']) {
+  test('scopes identical Save buttons to the edited form for ' + mode, async (t) => {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = separateForms(mode);
+    const { recording } = await capture(context, url, editScoped, open, read);
+    assert.equal(recording.buttonScope, 'form');
+    assert.equal(recording.formPost, mode === 'native' ? true : 'xhr');
+    await assert.rejects(replay(context, recording, 'serial:first', separateForms('split'), read), /recorded Save/);
+    await assert.rejects(replay(context, recording, 'serial:first', separateForms('other'), read), /Blocked a form/);
+    assert.equal(writes(), 1);
+    await replay(context, recording, 'serial:first', open, read);
+    assert.equal(writes(), 3);
+  });
+}
+
+function toolbar(mode) {
+  return (page) => page.locator('form').evaluate((form, mode) => {
+    form.action = '/save?section=category&id=42';
+    form.querySelector('button').remove();
+    form.insertAdjacentHTML('beforeend', '<input type="hidden" name="task">');
+    form.insertAdjacentHTML('beforebegin', '<div task="category.apply"><button type="button">Save</button></div>');
+    const button = document.querySelector('button');
+    if (mode === 'other') button.parentElement.setAttribute('task', 'category.save');
+    button.onclick = () => {
+      const submit = document.createElement('input');
+      submit.type = 'submit';
+      submit.hidden = mode !== 'visible';
+      form.elements.namedItem('task').value = button.parentElement.getAttribute('task');
+      if (mode === 'late') form.addEventListener('formdata', (e) => e.formData.set('task', 'category.remove'));
+      form.appendChild(submit).click();
+      submit.remove();
+    };
+  }, mode);
+}
+
+test('checks a toolbar action and the submitted task on a delegated save', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = toolbar('save');
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.equal(recording.task, 'category.apply');
+  await assert.rejects(replay(context, recording, 'serial:first', toolbar('other'), read), /form destination/);
+  await assert.rejects(replay(context, recording, 'serial:first', toolbar('late'), read), /Blocked a form/);
+  assert.equal(writes(), 1);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('declines a toolbar that clicks a second visible button', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  await assert.rejects(capture(context, url, edit, toolbar('visible'), read), /one Save click/);
+  assert.equal(writes(), 1);
+});
+
+test('keeps a single fetch save from a toolbar with a task attribute', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    await toolbar('save')(page);
+    await page.locator('button').evaluate((button) => {
+      button.onclick = () => fetch('/', { method: 'POST', body: new FormData(document.querySelector('form')) });
+    });
+  };
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.equal(recording.task, undefined);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('blocks a change to the scoped XHR query or submitted ID before sending', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (change) => async (page) => {
+    await separateForms('xhr')(page);
+    await page.locator('form:has(textarea)').evaluate((form, change) => {
+      form.action = '/?mode=edit';
+      form.insertAdjacentHTML('beforeend', '<input type="hidden" name="id" value="42">');
+      form.addEventListener('formdata', (event) => {
+        if (change === 'id') event.formData.set('id', '43');
+      });
+      if (change === 'query') form.querySelector('button').onclick = () => { form.action = '/?mode=other'; };
+    }, change);
+  };
+  const { recording } = await capture(context, url, editScoped, open('none'), read);
+  for (const change of ['id', 'query']) {
+    await assert.rejects(replay(context, recording, 'serial:first', open(change), read),
+      /Blocked a form|recorded Save/);
+    assert.equal(writes(), 1);
+  }
+});
+
+test('declines a scoped XHR submitted without the demonstrated button', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    await separateForms('xhr')(page);
+    await page.locator('form:has(textarea) button').evaluate((button) => {
+      button.onclick = (event) => {
+        event.preventDefault();
+        button.form.requestSubmit();
+      };
+    });
+  };
+  await assert.rejects(capture(context, url, editScoped, open, read), /form POST/);
+  assert.equal(writes(), 1);
 });

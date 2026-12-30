@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import type { BrowserContext, Page, Request } from 'playwright';
 import {
+  multipartFields,
   validBatch,
   verifyBatch,
   writeFingerprint,
@@ -18,15 +19,24 @@ export { matchesWritePlan, reviewWrites } from './record-draft.js';
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
-type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' };
-type Click = SaveButton & { repeat?: boolean; submitPath?: string | undefined; fields: Candidate[]; repeated: boolean };
+type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' | 'form' };
+type Click = SaveButton & {
+  repeat?: boolean;
+  delegated?: boolean;
+  task?: string;
+  submitUrl?: string | undefined;
+  fields: Candidate[];
+  repeated: boolean;
+};
 type Recording = SaveButton & {
   fields: Field[];
   url: string;
   method: string;
   path: string;
-  formPost?: true;
+  formPost?: true | 'xhr';
   formIdentity?: string;
+  formQuery?: string;
+  task?: string;
   batch?: WriteBatch;
   beforeSave?: true;
   settleMs?: number;
@@ -105,7 +115,7 @@ function buttonInspector() {
     }
     return text;
   }
-  function grouped(btn: Element, selectors: string[]) {
+  function grouped(btn: Element, selectors: string[], scope: 'fieldset' | 'form') {
     if (
       !(btn instanceof HTMLButtonElement || btn instanceof HTMLInputElement) ||
       btn.type !== 'submit' ||
@@ -116,7 +126,7 @@ function buttonInspector() {
       btn.matches('[name],[form],[formaction],[formmethod],[formenctype],[formtarget],[formnovalidate]')
     )
       return false;
-    const group = btn.closest('fieldset');
+    const group = btn.closest(scope);
     if (!group || group.querySelectorAll(buttons).length !== 1) return false;
     return (
       selectors.length === 2 &&
@@ -127,37 +137,59 @@ function buttonInspector() {
           matches.length === 1 &&
           (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
           field.form === btn.form &&
-          field.closest('fieldset') === group
+          field.closest(scope) === group
         );
       })
     );
   }
+  function toolbar(el: Element, selectors: string[]) {
+    if (!(el instanceof HTMLButtonElement) || el.type !== 'button' || el.form) return;
+    const task = el.parentElement?.getAttribute('task');
+    if (!task || !/^[a-z][a-z0-9_-]*\.(apply|save)$/i.test(task) || selectors.length !== 2) return;
+    const fields = selectors.map((css) => document.querySelectorAll(css));
+    const first = fields[0]?.[0];
+    const form = (first instanceof HTMLInputElement || first instanceof HTMLTextAreaElement) && first.form;
+    if (!form || !fields.every((matches) => {
+      const field = matches[0];
+      return matches.length === 1 &&
+        (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.form === form;
+    })) return;
+    const actions = form.querySelectorAll('input[type="hidden"][name="task"]');
+    const input = actions[0];
+    if (actions.length === 1 && input instanceof HTMLInputElement && input.form === form)
+      return { task, form, input };
+  }
+  function proxy(el: Element | null, control: ReturnType<typeof toolbar>) {
+    return !!control && el instanceof HTMLInputElement && el.type === 'submit' &&
+      !el.matches('[name],[form],[formaction],[formmethod],[formenctype],[formtarget],[formnovalidate]') &&
+      !el.checkVisibility({ visibilityProperty: true }) && el.form === control.form &&
+      control.input.value === control.task;
+  }
   function destination(el: Element) {
-    if (
-      !(el instanceof HTMLButtonElement || el instanceof HTMLInputElement) ||
-      !el.form ||
-      !['submit', 'image'].includes(el.type)
-    ) return;
+    const submitter = (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+      ['submit', 'image'].includes(el.type) ? el : undefined;
+    const owner = el instanceof HTMLFormElement ? el : submitter?.form;
+    if (!owner) return;
     const form = HTMLFormElement.prototype;
-    const method = el.hasAttribute('formmethod')
-      ? el.formMethod
-      : Reflect.get(form, 'method', el.form);
-    const action = el.hasAttribute('formaction')
-      ? el.formAction
-      : Reflect.get(form, 'action', el.form);
+    const method = submitter?.hasAttribute('formmethod')
+      ? submitter.formMethod
+      : Reflect.get(form, 'method', owner);
+    const action = submitter?.hasAttribute('formaction')
+      ? submitter.formAction
+      : Reflect.get(form, 'action', owner);
     let url: URL;
     try {
       url = new URL(action);
     } catch {
       return;
     }
-    if (method === 'post' && url.origin === location.origin && !url.search)
+    if (method === 'post' && url.origin === location.origin && !url.username && !url.password)
       return url;
   }
-  return { buttons, label, grouped, destination };
+  return { buttons, label, grouped, destination, toolbar, proxy };
 }
 
-function listen({ buttons, label, grouped, destination }: ReturnType<typeof buttonInspector>) {
+function listen({ buttons, label, grouped, destination, toolbar, proxy }: ReturnType<typeof buttonInspector>) {
   const originals = new WeakMap<Element, string>();
   const edits = new Map<Element, Candidate>();
   let blocked = false;
@@ -251,7 +283,8 @@ function listen({ buttons, label, grouped, destination }: ReturnType<typeof butt
     const button = label(btn);
     const buttonCss = buttonSelector(btn);
     if (buttonCss) return { button, buttonCss, repeated: false };
-    if (grouped(btn, [...edits.values()].map((f) => f.css)))
+    const selectors = [...edits.values()].map((f) => f.css);
+    if (grouped(btn, selectors, 'fieldset'))
       return { button, buttonScope: 'fieldset', repeated: false };
     const repeated = Array.from(document.querySelectorAll(buttons)).some(
       (el) =>
@@ -264,9 +297,12 @@ function listen({ buttons, label, grouped, destination }: ReturnType<typeof butt
         !el.closest('[aria-hidden="true"]') &&
         el.checkVisibility({ visibilityProperty: true }),
     );
+    if (repeated && grouped(btn, selectors, 'form') && destination(btn))
+      return { button, buttonScope: 'form', repeated: false };
     return { button, repeated };
   }
   let originalButton: Element | undefined;
+  let active: { event: Event; control: NonNullable<ReturnType<typeof toolbar>> } | undefined;
   document.addEventListener(
     'click',
     (event) => {
@@ -286,16 +322,20 @@ function listen({ buttons, label, grouped, destination }: ReturnType<typeof butt
             (!f.alternate || identifies(f.alternate.css, el)) &&
             (el as HTMLInputElement).value === f.after,
         );
-      const send = (window as unknown as { spRecord: (value: Click | 'submitted') => void }).spRecord;
+      const send = (window as unknown as { spRecord: (value: Click | 'submitted' | 'intercepted') => void }).spRecord;
       window.addEventListener('submit', (event) => {
-        if (!event.defaultPrevented && event.submitter === btn && destination(btn))
-          send('submitted');
+        if (event.submitter === btn && destination(btn))
+          send(event.defaultPrevented ? 'intercepted' : 'submitted');
       }, { once: true });
       if (event.isTrusted) originalButton ??= btn;
+      const control = event.isTrusted && valid ? toolbar(btn, [...edits.values()].map(f => f.css)) : undefined;
+      if (control) active = { event, control };
       send({
+        ...(control && { task: control.task }),
+        ...(!event.isTrusted && active?.event.eventPhase && proxy(btn, active.control) && { delegated: true }),
         ...(!event.isTrusted && btn === originalButton && { repeat: true }),
         ...buttonDetails(btn),
-        submitPath: destination(btn)?.pathname,
+        submitUrl: destination(control?.form ?? btn)?.href,
         fields: valid ? [...edits.values()] : [],
       });
     },
@@ -322,7 +362,11 @@ async function formFields(type: string, data: string) {
   return entries;
 }
 
-async function formIdentity(request: Request, keys: string[], values: string[]) {
+function queryDigest(url: URL) {
+  if (url.search) return createHash('sha256').update(url.search).digest('hex');
+}
+
+async function formIdentity(request: Request, keys: string[], values: string[], task?: string) {
   const type = request.headers()['content-type'] ?? '';
   const mime = type.split(';')[0]?.trim().toLowerCase();
   const data = request.postData();
@@ -334,6 +378,8 @@ async function formIdentity(request: Request, keys: string[], values: string[]) 
     throw new RecordingError('Cannot verify the submitted form.');
   const fields = await formFields(type, data);
   if (!fields.length) throw new RecordingError('Cannot verify the submitted form.');
+  if (task && !isDeepStrictEqual(fields.filter(([name]) => name === 'task'), [['task', task]]))
+    throw new RecordingError('Unexpected form task.');
   const ids: [string, string][] = [];
   for (const [name, value] of fields) {
     const index = keys.indexOf(name);
@@ -468,14 +514,14 @@ async function resolveSelector(page: Page, { css, alternate }: Candidate) {
 
 function namedButtons(page: Page, { button, buttonScope, fields }: SaveButton & { fields: Field[] }) {
   const scope = buttonScope
-    ? page.locator(fields[0]!.css).locator('xpath=ancestor::fieldset[1]')
+    ? page.locator(fields[0]!.css).locator(buttonScope === 'form' ? 'xpath=ancestor::form[1]' : 'xpath=ancestor::fieldset[1]')
     : page;
   return scope.getByRole('button', { name: button, exact: true });
 }
 
 async function saveButton(
   page: Page,
-  recording: SaveButton & { fields: Field[]; formPost?: true; path?: string },
+  recording: SaveButton & { fields: Field[] } & Partial<Pick<Recording, 'formPost' | 'path' | 'formQuery' | 'task'>>,
   expected?: string[],
 ) {
   const { button, buttonCss, buttonScope, fields } = recording;
@@ -503,13 +549,22 @@ async function saveButton(
     { target },
   );
   if (!matched) throw mismatch();
+  const task = recording.task;
+  const action = path && await target.evaluate((el, { inspector, selectors, task }) => {
+    const control = inspector.toolbar(el, selectors);
+    if (task && control?.task !== task) return;
+    return inspector.destination(task ? control!.form : el)?.href;
+  }, { inspector, selectors, task });
+  if (path && (!action || queryDigest(new URL(action)) !== recording.formQuery)) throw mismatch();
   const guard = await target.evaluateHandle(
-    (el, { inspector, button, buttonCss, buttonScope, selectors, expected, path }) => {
+    (el, { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task }) => {
+      const control = task ? inspector.toolbar(el, selectors) : undefined;
       function destination() {
-        const url = inspector.destination(el);
+        const current = task ? inspector.toolbar(el, selectors) : undefined;
+        if (task && (current?.task !== task || current.form !== control?.form)) return;
+        const url = inspector.destination(current?.form ?? el);
         return url?.pathname === path ? url?.href : undefined;
       }
-      const action = path && destination();
       function valid() {
         if (path && (!action || destination() !== action)) return false;
         if (inspector.label(el) !== button) return false;
@@ -517,7 +572,7 @@ async function saveButton(
           const matches = document.querySelectorAll(buttonCss);
           if (matches.length !== 1 || matches[0] !== el) return false;
         }
-        if (buttonScope && !inspector.grouped(el, selectors)) return false;
+        if (buttonScope && !inspector.grouped(el, selectors, buttonScope)) return false;
         if (!expected) return true;
         return selectors.every((css, i) => {
           const fields = document.querySelectorAll(css);
@@ -534,12 +589,21 @@ async function saveButton(
       if (expected) {
         if (path && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)) {
           const guardSubmit = (event: SubmitEvent) => {
-            if (clicked && (event.submitter !== el || destination() !== action)) {
+            const validSubmitter = task ? inspector.proxy(event.submitter, control) : event.submitter === el;
+            if (clicked && (!validSubmitter || destination() !== action)) {
               clicked = false;
               event.preventDefault();
             }
           };
-          el.form?.addEventListener('submit', guardSubmit);
+          if (buttonScope === 'form') {
+            window.addEventListener('submit', (event) => {
+              if (!clicked || (event.submitter === el && destination() === action)) return;
+              clicked = false;
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }, true);
+          }
+          (control?.form ?? el.form)?.addEventListener('submit', guardSubmit);
           window.addEventListener('submit', guardSubmit);
         }
         let pressed = false;
@@ -561,7 +625,7 @@ async function saveButton(
       }
       return () => clicked;
     },
-    { inspector, button, buttonCss, buttonScope, selectors, expected, path },
+    { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task },
   );
   if (!(await guard.evaluate((check) => !!check))) throw mismatch();
   return async () => {
@@ -736,9 +800,11 @@ export async function capture(
   }
   try {
     let submitted = false;
-    await page.exposeBinding('spRecord', ({ frame }, value: Click | 'submitted') => {
+    let intercepted = false;
+    await page.exposeBinding('spRecord', ({ frame }, value: Click | 'submitted' | 'intercepted') => {
       if (frame !== page.mainFrame()) return;
       if (value === 'submitted') submitted = true;
+      else if (value === 'intercepted') intercepted = true;
       else clicks.push(value);
     });
     await page.evaluate(listen, await page.evaluateHandle(buttonInspector));
@@ -763,10 +829,15 @@ export async function capture(
       );
     const click = clicks[0];
     const repeatedSubmit = verifyWrites && clicks.length === 2 && submitted &&
-      clicks[1]?.repeat && click?.submitPath && writes.at(-1)?.isNavigationRequest() &&
+      clicks[1]?.repeat && click?.submitUrl && writes.at(-1)?.isNavigationRequest() &&
       isDeepStrictEqual({ ...click, repeat: true }, clicks[1]);
+    if (click?.task && clicks[1]?.delegated && writes.length > 1)
+      throw new RecordingError('A delegated toolbar save requires a single form POST.');
+    const delegated = click?.task && reader && submitted && clicks.length === 2 &&
+      clicks[1]?.delegated && click.submitUrl === clicks[1].submitUrl &&
+      isDeepStrictEqual(click.fields, clicks[1].fields) && writes.length === 1 && writes[0]?.isNavigationRequest();
     if (
-      (clicks.length !== 1 && !repeatedSubmit) ||
+      (clicks.length !== 1 && !repeatedSubmit && !delegated) ||
       !click ||
       click.fields.length !== 2 ||
       !/^(?:[\ue000-\uf8ff] )?(save|update|apply|submit)\b/i.test(click.button)
@@ -793,7 +864,7 @@ export async function capture(
         throw new RecordingError('Cannot identify one primary write in the group.');
       for (const [i, request] of requests.entries()) {
         if (i === primary) continue;
-        if (request.headers()['content-type']?.toLowerCase().startsWith('multipart/'))
+        if (request.headers()['content-type']?.toLowerCase().startsWith('multipart/') && !multipartFields(request))
           throw new RecordingError('Cannot verify a multipart companion request.');
         const fields = await writeFields(request, false, false);
         if (!fields || fields === 'conflict' || fields.entries.some(([key, value]) =>
@@ -811,8 +882,11 @@ export async function capture(
     await checkWrites(values);
     if (!match || !status) throw new RecordingError('No unique successful write for these fields.');
     if (isConflict(status)) throw new WriteConflict(status, 'demonstration');
-    if (batch && verifyWrites && !(await verifyBatch(page, writes.slice(), batch, verifyWrites)))
-      throw new RecordingError('Could not verify all writes.');
+    if (batch && verifyWrites) {
+      const verified = await verifyBatch(page, writes.slice(), batch, verifyWrites, 'capture');
+      if (!verified) throw new RecordingError('Could not verify all writes.');
+      batch = verified;
+    }
     const { keys, source } = match;
     if (before)
       verify(
@@ -834,13 +908,20 @@ export async function capture(
       if (matches) await saveButton(fresh, click);
     });
     let identity: string | undefined;
-    if (req.isNavigationRequest()) {
+    let formQuery: string | undefined;
+    const task = delegated ? click.task : undefined;
+    const xhr = click.buttonScope === 'form' && !req.isNavigationRequest();
+    if (xhr && (!intercepted || !reader || req.method() !== 'POST' || req.resourceType() !== 'xhr'))
+      throw new RecordingError('Expected a form POST with a read helper for the recorded Save button.');
+    if (req.isNavigationRequest() || xhr) {
       const target = new URL(req.url());
-      if (!submitted || target.search || click.submitPath !== target.pathname)
+      if ((!xhr && !submitted) || !click.submitUrl || (target.search && !reader) ||
+          click.submitUrl.split('#')[0] !== target.href.split('#')[0])
         throw new RecordingError(
-          'The recorded Save button needs a stable native form POST destination without a query.',
+          'Use a stable native form POST destination and a read helper for query parameters.',
         );
-      identity = await formIdentity(req, keys, values);
+      formQuery = queryDigest(target);
+      identity = await formIdentity(req, keys, values, task);
     }
     if (reader) {
       const after = await snapshot(context, url, reader);
@@ -863,7 +944,10 @@ export async function capture(
         url,
         method: req.method(),
         ...(req.isNavigationRequest() && { formPost: true as const }),
+        ...(xhr && { formPost: 'xhr' as const }),
         ...(identity && { formIdentity: identity }),
+        ...(formQuery && { formQuery }),
+        ...(task && { task }),
         path: new URL(req.url()).pathname,
       },
     };
@@ -951,9 +1035,15 @@ export async function replay(
   const origin = localUrl(r.url).origin;
   if (
     !['POST', 'PUT', 'PATCH'].includes(r.method) ||
+    (r.buttonScope === 'form' && !r.formPost) ||
+    (r.task !== undefined && (r.formPost !== true || !r.requiresReader ||
+      typeof r.task !== 'string' || !/^[a-z][a-z0-9_-]*\.(apply|save)$/i.test(r.task))) ||
+    (r.formQuery !== undefined &&
+      (!r.formPost || !r.requiresReader || typeof r.formQuery !== 'string' || !/^[a-f0-9]{64}$/.test(r.formQuery))) ||
     (r.formIdentity !== undefined &&
       (!r.formPost || typeof r.formIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(r.formIdentity))) ||
-    (r.formPost !== undefined && (r.formPost !== true || r.method !== 'POST')) ||
+    (r.formPost !== undefined && (r.method !== 'POST' ||
+      (r.formPost !== true && !(r.formPost === 'xhr' && r.buttonScope === 'form' && r.requiresReader)))) ||
     typeof r.path !== 'string' || !r.path.startsWith('/') || /[?#]/.test(r.path)
   ) throw new RecordingError('Invalid recorded write destination.');
   const [a, b] = r.fields;
@@ -1038,8 +1128,9 @@ export async function replay(
         requests.push(request);
         let matches = !navigation && ['xhr', 'fetch'].includes(request.resourceType());
         if (main && r.formPost) {
-          matches = navigation && request.method() === 'POST' && url.pathname === r.path &&
-            !url.search && await formIdentity(request, r.keys, expected)
+          const transport = r.formPost === 'xhr' ? !navigation && request.resourceType() === 'xhr' : navigation;
+          matches = transport && request.method() === 'POST' && url.pathname === r.path &&
+            queryDigest(url) === r.formQuery && await formIdentity(request, r.keys, expected, r.task)
               .then((id) => id === r.formIdentity).catch(() => false);
         }
         if (matches && !blocked) {
@@ -1103,7 +1194,7 @@ export async function replay(
     if (!status) throw new RecordingError('Write failed.');
     if (
       batch && verifyWrites && !isConflict(status) &&
-      !(await verifyBatch(p, requests, batch, verifyWrites))
+      !(await verifyBatch(p, requests, batch, verifyWrites, 'replay'))
     )
       throw new RecordingError('Could not verify all writes.');
     await wait(writeWindowMs);

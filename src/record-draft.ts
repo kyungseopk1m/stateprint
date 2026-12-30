@@ -16,9 +16,13 @@ function hasError(value: unknown) {
 async function describe(response: Response, primary: boolean): Promise<Step | string> {
   const request = response.request();
   const type = response.headers()['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
-  const signature = createHash('sha256')
-    .update(JSON.stringify([new URL(response.url()).origin, type, writeFingerprint(request, primary)]))
-    .digest('hex');
+  const identity = [new URL(response.url()).origin, type, writeFingerprint(request, primary)];
+  if (!primary && response.status() === 302) {
+    const next = request.redirectedTo();
+    if (!next) return 'Missing redirect after a companion write.';
+    identity.push(next.url());
+  }
+  const signature = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const signals: string[] = [];
   if (response.status() !== 204 && (type === 'application/json' || type.endsWith('+json'))) {
     const large = 'JSON response exceeds the size limit.';

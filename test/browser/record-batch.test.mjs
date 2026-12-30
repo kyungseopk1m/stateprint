@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { capture, replay } from '../../dist/record.js';
+import { capture, matchesWritePlan, replay } from '../../dist/record.js';
+import { observeWrites } from '../../dist/record-draft.js';
 import { startProfile } from '../../examples/playwright/profile.mjs';
 
 async function setup(t, mode = 'full') {
@@ -25,7 +26,10 @@ async function setup(t, mode = 'full') {
 
 function withPreferences(mode = 'first') {
   return async (page) => {
-    await page.route('**/preferences*', (route) => route.fulfill({
+    await page.route('**/preferences*', (route) => route.fulfill(mode.startsWith('redirect') ? {
+      status: 302,
+      headers: { location: mode === 'redirect-other' ? '/?full' : mode === 'redirect-failed' ? '/missing' : '/' },
+    } : {
       status: mode === 'rejected' ? 409 : 200,
       json: { ok: mode !== 'denied' },
     }));
@@ -33,13 +37,15 @@ function withPreferences(mode = 'first') {
       const button = document.querySelector('button');
       const save = button.onclick;
       const form = new FormData();
-      form.set('theme', 'dark');
+      form.set('theme', mode === 'multipart-changed' ? 'light' : 'dark');
+      if (mode === 'multipart-file') form.append('file', new Blob(['test']), 'test.txt');
+      if (mode === 'multipart-repeat') form.append('theme', 'dark');
       const preferences = () => fetch('/preferences?private=query', {
         method: 'POST',
-        body: mode === 'multipart' ? form : new URLSearchParams({ theme: mode === 'duplicate' ? 'Ada' : 'dark' }),
+        body: /^(multipart|redirect)/.test(mode) ? form : new URLSearchParams({ theme: mode === 'duplicate' ? 'Ada' : 'dark' }),
       });
       button.onclick = async () => {
-        if (mode !== 'last' && mode !== 'missing') await preferences();
+        if (mode !== 'last' && mode !== 'missing') await (await preferences()).text();
         await save();
         if (mode === 'last' || mode === 'third') await preferences();
       };
@@ -85,7 +91,7 @@ test('can check the primary first and preserve a patch', async (t) => {
   await replay(context, recording, 'stale:first', open, read, undefined, { verifyWrites: check });
 });
 
-for (const mode of ['denied', 'duplicate', 'multipart']) {
+for (const mode of ['denied', 'duplicate', 'multipart-file', 'multipart-repeat', 'redirect-failed']) {
   test('rejects an unverified group during recording: ' + mode, async (t) => {
     const { context, read, edit, url } = await setup(t);
     await assert.rejects(
@@ -348,4 +354,41 @@ test('resumes one write without edit and stops before saving if the starting pai
   assert.equal(stale.code, 2, stale.stderr);
   assert.equal(JSON.parse(stale.stdout).status, 'inconclusive');
   assert.equal(server.writes.length, writes);
+});
+
+test('matches multipart text across boundaries and stops before sending a changed field', async (t) => {
+  const { context, read, edit, url, server } = await setup(t);
+  const hooks = { verifyWrites };
+  const open = withPreferences('multipart');
+  const { recording } = await capture(context, url, edit, open, read, hooks);
+  await assert.rejects(replay(context, recording, 'serial:first', withPreferences('multipart-changed'), read,
+    undefined, hooks), /unexpected write/);
+  assert.equal(server.writes.length, 1);
+  await replay(context, recording, 'serial:first', open, read, undefined, hooks);
+  assert.equal(server.writes.length, 3);
+});
+
+test('pins a multipart companion redirect in a reviewed plan', async (t) => {
+  const { context, read, edit, url } = await setup(t);
+  let plan;
+  const hooks = { verifyWrites: async (responses, primary) => {
+    plan ??= await observeWrites(responses, primary);
+    return matchesWritePlan(responses, primary, plan);
+  } };
+  const open = withPreferences('redirect');
+  const { recording } = await capture(context, url, edit, open, read, hooks);
+  assert.equal(plan.steps[0].status, 302);
+  await replay(context, recording, 'serial:first', open, read, undefined, hooks);
+  await assert.rejects(replay(context, recording, 'serial:first', withPreferences('redirect-other'), read,
+    undefined, hooks), /verify all writes/);
+});
+
+test('checks the multipart status and redirect even with a permissive helper', async (t) => {
+  for (const mode of ['multipart', 'redirect']) {
+    const { context, read, edit, url } = await setup(t);
+    const hooks = { verifyWrites: () => true };
+    const { recording } = await capture(context, url, edit, withPreferences(mode), read, hooks);
+    await assert.rejects(replay(context, recording, 'serial:first', withPreferences('redirect-other'),
+      read, undefined, hooks), /verify all writes/);
+  }
 });

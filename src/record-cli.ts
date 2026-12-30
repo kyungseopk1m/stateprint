@@ -74,7 +74,7 @@ async function ask(prompt: string, interrupt: AbortController) {
 
 function summary({ recording, target }: Awaited<ReturnType<typeof capture>>) {
   const { fields, button, buttonCss, buttonScope, method } = recording;
-  const selector = buttonCss ?? (buttonScope && 'fieldset containing both fields');
+  const selector = buttonCss ?? (buttonScope && buttonScope + ' containing both fields');
   const q = JSON.stringify;
   return `
 Fields
@@ -281,7 +281,10 @@ export async function record(args: string[]) {
     signal.throwIfAborted();
     context = await newContext();
     stage = 'record';
-    captured = saved ? { recording: saved.recording, target: saved.recording.path } : await capture(
+    captured = saved ? {
+      recording: saved.recording,
+      target: saved.recording.path + (saved.recording.formQuery ? ' (query omitted)' : ''),
+    } : await capture(
       context,
       url,
       edit ??
