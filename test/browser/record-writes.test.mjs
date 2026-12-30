@@ -151,6 +151,12 @@ test('does not switch to another Save when the recorded button changes', async (
 
 test('ignores hidden Save buttons, tabs and buttons with different accessible names', async (t) => {
   const { context, url, read } = await editor(t, 'application/x-www-form-urlencoded');
+  await context.addInitScript(() => {
+    const check = Element.prototype.checkVisibility;
+    Element.prototype.checkVisibility = function (options) {
+      return check.call(this, { checkVisibilityCSS: options?.checkVisibilityCSS });
+    };
+  });
   const open = (page) =>
     page.locator('form').evaluate((form) => {
       form.insertAdjacentHTML(
