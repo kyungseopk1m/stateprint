@@ -48,3 +48,8 @@ replay(context, recording, 'serial:first', undefined, undefined, expectedStart);
 replay(context, recording, 'serial:first', undefined, undefined, ['changed', 'original']);
 // @ts-expect-error Both recorded fields are required.
 replay(context, recording, 'serial:first', undefined, undefined, ['original']);
+
+replay(context, recording, 'serial:first', undefined, () => ({}), undefined, {
+  beforeSave: (page) => page.keyboard.press('Tab'),
+  verifyWrites: (responses, primary) => responses.length === 2 && primary === 1 && responses.every(r => r.ok()),
+});

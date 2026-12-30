@@ -1,5 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import type { BrowserContext, Page, Request } from 'playwright';
+import {
+  validBatch,
+  verifyBatch,
+  writeFingerprint,
+  type VerifyWrites,
+  type WriteBatch,
+} from './record-batch.js';
 import { wait } from './check.js';
 import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
@@ -9,7 +17,7 @@ import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
 type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' };
-type Click = SaveButton & { submitPath?: string | undefined; fields: Candidate[]; repeated: boolean };
+type Click = SaveButton & { repeat?: boolean; submitPath?: string | undefined; fields: Candidate[]; repeated: boolean };
 type Recording = SaveButton & {
   fields: Field[];
   url: string;
@@ -17,6 +25,8 @@ type Recording = SaveButton & {
   path: string;
   formPost?: true;
   formIdentity?: string;
+  batch?: WriteBatch;
+  beforeSave?: true;
   settleMs?: number;
   keys: string[];
   requiresReader?: boolean;
@@ -24,6 +34,7 @@ type Recording = SaveButton & {
 };
 type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
+type SaveHooks = { verifyWrites?: VerifyWrites; beforeSave?: Opener };
 type RecordedState = 'original' | 'demonstrated';
 export type RecordedPair = readonly [RecordedState, RecordedState];
 
@@ -80,7 +91,17 @@ function buttonInspector() {
       el.querySelector('img')?.alt ||
       el.getAttribute('title') ||
       '';
-    return name.trim().replace(/\s+/g, ' ');
+    const text = name.trim().replace(/\s+/g, ' ');
+    const icon = el.firstElementChild;
+    if (
+      icon?.matches('i:empty:not([aria-hidden="true"])') &&
+      icon.checkVisibility({ visibilityProperty: true }) &&
+      !el.matches('[aria-label],[aria-labelledby]')
+    ) {
+      const glyph = /^"([\ue000-\uf8ff])"$/.exec(getComputedStyle(icon, '::before').content);
+      if (glyph) return glyph[1] + ' ' + text;
+    }
+    return text;
   }
   function grouped(btn: Element, selectors: string[]) {
     if (
@@ -243,6 +264,7 @@ function listen({ buttons, label, grouped, destination }: ReturnType<typeof butt
     );
     return { button, repeated };
   }
+  let originalButton: Element | undefined;
   document.addEventListener(
     'click',
     (event) => {
@@ -267,7 +289,9 @@ function listen({ buttons, label, grouped, destination }: ReturnType<typeof butt
         if (!event.defaultPrevented && event.submitter === btn && destination(btn))
           send('submitted');
       }, { once: true });
+      if (event.isTrusted) originalButton ??= btn;
       send({
+        ...(!event.isTrusted && btn === originalButton && { repeat: true }),
         ...buttonDetails(btn),
         submitPath: destination(btn)?.pathname,
         fields: valid ? [...edits.values()] : [],
@@ -662,7 +686,12 @@ export async function capture(
   edit: (page: Page) => Promise<void>,
   open?: Opener,
   reader?: Reader,
+  { verifyWrites, beforeSave }: SaveHooks = {},
 ): Promise<{ recording: Recording; target: string }> {
+  if (beforeSave !== undefined && typeof beforeSave !== 'function')
+    throw new RecordingError('Expected a beforeSave helper.');
+  if (verifyWrites !== undefined && (typeof verifyWrites !== 'function' || !reader))
+    throw new RecordingError('Use verifyWrites with a read helper.');
   const page = await visit(context, url, open);
   const origin = new URL(url).origin;
   const clicks: Click[] = [];
@@ -680,7 +709,9 @@ export async function capture(
     if (writes.length > events.length) events.push('…');
     return ` Observed ${writes.length} writes (${events.join(', ')}).`;
   }
+  let batch: WriteBatch | undefined;
   async function checkWrites(values: string[]) {
+    if (batch && writes.length === batch.steps.length) return;
     if (writes.length < 2) return;
     let detail = '';
     if (writes.length === 2) {
@@ -697,7 +728,7 @@ export async function capture(
     throw new RecordingError(
       'Multiple writes observed.' +
         detail +
-        ' Check each request before using concurrentEdit() to test the full save.' +
+        ' Check each request. Use read and verifyWrites for a known group or concurrentEdit() for separate updates.' +
         writeSummary(),
     );
   }
@@ -729,11 +760,14 @@ export async function capture(
               writeSummary(),
       );
     const click = clicks[0];
+    const repeatedSubmit = verifyWrites && clicks.length === 2 && submitted &&
+      clicks[1]?.repeat && click?.submitPath && writes.at(-1)?.isNavigationRequest() &&
+      isDeepStrictEqual({ ...click, repeat: true }, clicks[1]);
     if (
-      clicks.length !== 1 ||
+      (clicks.length !== 1 && !repeatedSubmit) ||
       !click ||
       click.fields.length !== 2 ||
-      !/^(save|update|apply|submit)\b/i.test(click.button)
+      !/^(?:[\ue000-\uf8ff] )?(save|update|apply|submit)\b/i.test(click.button)
     )
       throw new RecordingError('Expected two identifiable text fields and one Save click.');
     const values = click.fields.map((f) => f.after);
@@ -744,7 +778,29 @@ export async function capture(
       new Set(click.fields.map((f) => f.css)).size !== 2
     )
       throw new RecordingError('Use two distinct values and controls.');
-    const req = writes[0];
+    if (verifyWrites) {
+      const requests = writes.slice();
+      if (requests.length < 2 || requests.length > 4)
+        throw new RecordingError('Expected two to four writes for verifyWrites.');
+      const matches = await Promise.all(requests.map((request) =>
+        matchWrite(page, request, origin, values, false),
+      ));
+      const primary = matches.findIndex(Boolean);
+      const main = matches[primary];
+      if (!main || matches.some((match, i) => i !== primary && match !== false))
+        throw new RecordingError('Cannot identify one primary write in the group.');
+      for (const [i, request] of requests.entries()) {
+        if (i === primary) continue;
+        if (request.headers()['content-type']?.toLowerCase().startsWith('multipart/'))
+          throw new RecordingError('Cannot verify a multipart companion request.');
+        const fields = await writeFields(request, false, false);
+        if (!fields || fields === 'conflict' || fields.entries.some(([key, value]) =>
+          main.keys.includes(key) || typeof value !== 'string' || values.includes(value)))
+          throw new RecordingError('A companion request may overlap the primary write.');
+      }
+      batch = { primary, steps: requests.map((request, i) => writeFingerprint(request, i === primary)) };
+    }
+    const req = writes[batch?.primary ?? 0];
     if (!req) throw new RecordingError('No same-origin HTTP write observed after the click.');
     await checkWrites(values);
     const match = await matchWrite(page, req, origin, values, !!reader);
@@ -753,6 +809,8 @@ export async function capture(
     await checkWrites(values);
     if (!match || !status) throw new RecordingError('No unique successful write for these fields.');
     if (isConflict(status)) throw new WriteConflict(status, 'demonstration');
+    if (batch && verifyWrites && !(await verifyBatch(page, writes.slice(), batch, verifyWrites)))
+      throw new RecordingError('Could not verify all writes.');
     const { keys, source } = match;
     if (before)
       verify(
@@ -796,6 +854,8 @@ export async function capture(
         ...(click.buttonCss && { buttonCss: click.buttonCss }),
         ...(click.buttonScope && { buttonScope: click.buttonScope }),
         keys,
+        ...(batch && { batch }),
+        ...(beforeSave && { beforeSave: true as const }),
         ...(reader && { requiresReader: true }),
         ...(reader && source !== 'json' && { matchedBy: source }),
         url,
@@ -870,7 +930,13 @@ export async function replay(
   open?: Opener,
   reader?: Reader,
   expectedStart?: RecordedPair,
+  { verifyWrites, beforeSave }: SaveHooks = {},
 ) {
+  if (r.beforeSave && typeof beforeSave !== 'function')
+    throw new RecordingError('A beforeSave helper is required.');
+  const batch = r.batch;
+  if (batch !== undefined && (!batch || !validBatch(batch) || !reader || typeof verifyWrites !== 'function'))
+    throw new RecordingError('A verified group of writes requires read and verifyWrites helpers.');
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
   if (!editCases.includes(scenario))
@@ -898,6 +964,7 @@ export async function replay(
   let observed: ObservedPair | undefined;
   let blocked = false;
   function checkWrites() {
+    if (blocked && batch) throw new RecordingError('Blocked an unexpected write in the group.');
     if (blocked)
       throw new RecordingError('Blocked a form submission with an unexpected destination or record ID.');
     if (pending.size) throw new RecordingError('Unexpected write observed.');
@@ -941,51 +1008,58 @@ export async function replay(
     observed = [recordedState(a, state.a), recordedState(b, state.b)];
     return state;
   };
-  async function submitForm(page: Page, click: () => Promise<void>, expected: string[]) {
+  async function submitWrites(page: Page, click: () => Promise<void>, expected: string[]) {
     if (await page.evaluate(() => !!navigator.serviceWorker?.controller))
-      throw new RecordingError('A service worker controls the form. Use --block-service-workers.');
-    let notify: (request: Request | null) => void;
-    const submitted = new Promise<Request | null>((resolve) => {
+      throw new RecordingError('A service worker controls the editor. Use --block-service-workers.');
+    const requests: Request[] = [];
+    const primary = batch?.primary ?? 0;
+    let notify: () => void;
+    const submitted = new Promise<void>((resolve) => {
       notify = resolve;
     });
-    let sent = false;
     let landed = false;
     page.on('framenavigated', (frame) => {
-      if (sent && frame === page.mainFrame()) landed = true;
+      if (requests[primary]?.isNavigationRequest() && frame === page.mainFrame()) landed = true;
     });
     await page.route('**/*', async (route, request) => {
       const navigation = request.isNavigationRequest();
       if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) {
-        if (sent || !navigation || request.frame() !== page.mainFrame()) return route.fallback();
+        if (requests[primary] || !navigation || request.frame() !== page.mainFrame())
+          return route.fallback();
       }
       const url = new URL(request.url());
       if (landed && !navigation && url.origin !== origin) return route.fallback();
-      if (
-        !sent &&
-        navigation &&
-        request.method() === 'POST' &&
-        url.origin === origin &&
-        url.pathname === r.path &&
-        !url.search
-      ) {
-        sent = true;
-        const matches = await formIdentity(request, r.keys, expected)
-          .then((id) => id === r.formIdentity && request.frame() === page.mainFrame())
-          .catch(() => false);
+      const index = requests.length;
+      const main = index === primary;
+      const sameStep = batch ? writeFingerprint(request, main) === batch.steps[index] : main;
+      if (!blocked && sameStep && url.origin === origin && request.frame() === page.mainFrame()) {
+        requests.push(request);
+        let matches = !navigation && ['xhr', 'fetch'].includes(request.resourceType());
+        if (main && r.formPost) {
+          matches = navigation && request.method() === 'POST' && url.pathname === r.path &&
+            !url.search && await formIdentity(request, r.keys, expected)
+              .then((id) => id === r.formIdentity).catch(() => false);
+        }
         if (matches && !blocked) {
-          notify(request);
+          if (index + 1 === (batch?.steps.length ?? 1)) notify();
           return route.fallback();
         }
       }
       blocked = true;
-      notify(null);
+      notify();
       await route.abort();
     });
     checkWrites();
-    const [write] = await Promise.all([withinLimit(submitted), click()]);
+    const [result] = await Promise.all([withinLimit(submitted), click()]);
     if (blocked) checkWrites();
-    if (!write) throw new RecordingError('No form submission observed.');
-    return write;
+    if (batch) {
+      for (const request of requests) {
+        if (result === null || request !== requests[primary]) pending.delete(request);
+      }
+    }
+    if (result === null || !requests[primary])
+      throw new RecordingError(batch ? 'Missing a recorded write.' : 'No form submission observed.');
+    return requests;
   }
   async function save(
     p: Page,
@@ -999,6 +1073,11 @@ export async function replay(
       checkWrites();
     }
     checkEditor();
+    if (r.beforeSave && beforeSave) {
+      const ready = await withinLimit(Promise.resolve(beforeSave(p)).then(() => true));
+      if (!ready) throw new RecordingError('Timed out waiting for beforeSave.');
+      checkEditor();
+    }
     const expected = r.fields.map((field) => {
       if (phase === 'reset') return field.after;
       if (phase === 'second-save' && scenario.startsWith('serial:')) return field.before;
@@ -1006,10 +1085,12 @@ export async function replay(
     });
     const click = await saveButton(p, r, expected);
     checkEditor();
-    const write = r.formPost
-      ? await submitForm(p, click, expected)
-      : (await Promise.all([p.waitForRequest((q) => isWrite(q, origin)), click()]))[0];
+    const requests = r.formPost || batch
+      ? await submitWrites(p, click, expected)
+      : [(await Promise.all([p.waitForRequest((q) => isWrite(q, origin)), click()]))[0]];
+    const write = requests[batch?.primary ?? 0];
     if (
+      !write ||
       !pending.delete(write) ||
       write.method() !== r.method ||
       new URL(write.url()).pathname !== r.path ||
@@ -1017,9 +1098,16 @@ export async function replay(
     )
       throw new RecordingError('Write failed.');
     const status = await acceptedStatus(write, reader);
+    if (!status) throw new RecordingError('Write failed.');
+    if (
+      batch && verifyWrites && !isConflict(status) &&
+      !(await verifyBatch(p, requests, batch, verifyWrites))
+    )
+      throw new RecordingError('Could not verify all writes.');
     await wait(writeWindowMs);
     const [retry] = pending;
     if (
+      !batch &&
       isConflict(status) &&
       reader &&
       phase === 'second-save' &&
@@ -1037,7 +1125,6 @@ export async function replay(
     }
     checkWrites();
     if (isConflict(status)) throw new WriteConflict(status, phase);
-    if (!status) throw new RecordingError('Write failed.');
     if (phase !== 'reset') saveStatus = status;
   }
   const p = await load();

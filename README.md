@@ -48,6 +48,8 @@ to share results.
 On `main` (unreleased), [reuse an existing opener or read helper](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#edit-by-hand-with-existing-helpers)
 while you edit by hand. The recorder rechecks each result after both editing tabs
 close. If the final read disagrees, it stops before writing a regression.
+If one click sends several writes, [verify the whole save](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#when-one-click-sends-multiple-writes)
+with your existing Playwright helpers.
 
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.

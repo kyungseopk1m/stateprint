@@ -25,9 +25,10 @@ function regression(
   hasOpen: boolean,
   blockWorkers: boolean,
 ) {
-  const helpers = [hasOpen && 'open', recording.requiresReader && 'read']
-    .filter(Boolean)
-    .join(', ');
+  const hooks = [recording.batch && 'verifyWrites', recording.beforeSave && 'beforeSave']
+    .filter(Boolean).join(', ');
+  const helpers = [hasOpen && 'open', recording.requiresReader && 'read', hooks]
+    .filter(Boolean).join(', ');
   const driver = JSON.stringify(driverPath);
   const esm = driverPath.endsWith('.mjs');
   const imports = helpers && !esm ? `import { ${helpers} } from ${driver};\n` : '';
@@ -35,14 +36,12 @@ function regression(
   const guard = hasOpen
     ? "  if (typeof open !== 'function') throw new Error('An open helper is required.');\n"
     : '';
-  const args = recording.requiresReader
-    ? `, ${hasOpen ? 'open' : 'undefined'}, read`
-    : hasOpen
-      ? ', open'
-      : '';
+  const args = [hasOpen ? 'open' : 'undefined', recording.requiresReader ? 'read' : 'undefined'];
+  if (hooks) args.push('undefined', `{ ${hooks} }`);
+  while (args.at(-1) === 'undefined') args.pop();
   const cases = lost.map(
     (scenario) => `test('lost edit ${scenario}', async ({ context }) => {
-${load}${guard}  await replay(context, recording, '${scenario}'${args});
+${load}${guard}  await replay(context, recording, '${scenario}'${args.map((arg) => ', ' + arg).join('')});
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
@@ -77,7 +76,7 @@ function summary({ recording, target }: Awaited<ReturnType<typeof capture>>) {
 Fields
 ${fields.map((f) => `  ${f.css}  ${q(f.before)} -> ${q(f.after)}`).join('\n')}
 Save
-  ${q(button)}${selector ? ` (${selector})` : ''} sends ${method} ${target}
+  ${q(button)}${selector ? ` (${selector})` : ''} sends ${method} ${target}${recording.batch ? '\nWrites per save: ' + recording.batch.steps.length : ''}
 
 Stateprint will now save this record up to 12 more times, switching both
 fields between these values. It does not restore the original values.
@@ -145,8 +144,12 @@ export async function record(args: string[]) {
     throw new Error('Export open(page) as a function.');
   if (driver && 'read' in driver && typeof driver.read !== 'function')
     throw new Error('Export read(request, url) as a function.');
-  if (v.helpers && !driver.open && !driver.read)
-    throw new Error('Export open(page) or read(request, url) for --helpers.');
+  if (driver && 'verifyWrites' in driver && (typeof driver.verifyWrites !== 'function' || !driver.read))
+    throw new Error('Export verifyWrites(responses, primary) with a read helper.');
+  if (driver && 'beforeSave' in driver && typeof driver.beforeSave !== 'function')
+    throw new Error('Export beforeSave(page) as a function.');
+  if (v.helpers && !driver.open && !driver.read && !driver.beforeSave)
+    throw new Error('Export open(page), read(request, url) or beforeSave(page) for --helpers.');
   const interrupt = new AbortController();
   const { signal } = interrupt;
   // Closing the context stops further saves. A second Ctrl+C exits at once.
@@ -202,6 +205,8 @@ export async function record(args: string[]) {
     }
     if (blockWorkers) report = { ...report, serviceWorkers: 'block' };
     if (captured?.recording.matchedBy === 'response') report = { ...report, matchedBy: 'response' };
+    if (captured?.recording.batch)
+      report = { ...report, writesPerSave: captured.recording.batch.steps.length };
     if (driver?.read) report = { ...report, readSource: 'helper' };
     if (v.json) return console.log(JSON.stringify({ ...report, left }));
     if (blockWorkers) console.log('Service workers blocked');
@@ -238,6 +243,7 @@ export async function record(args: string[]) {
         }),
       driver?.open,
       driver?.read,
+      driver,
     );
     const { recording } = captured;
     if (delay !== undefined) recording.settleMs = delay;
@@ -260,6 +266,7 @@ export async function record(args: string[]) {
             driver?.open,
             driver?.read,
             expected,
+            driver,
           );
           expected = ['original', 'original'];
           results.push({ scenario, outcome: 'preserved', retriedAfter });

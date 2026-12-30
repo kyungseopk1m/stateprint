@@ -147,6 +147,19 @@ for a reliable ready marker. Stateprint waits briefly for blank fields, but
 a placeholder value can appear before the real data. The generated spec imports that opener from the driver.
 Keep the module free of top-level side effects.
 
+If your editor commits input on blur, export `beforeSave(page)` on
+`main` (unreleased). Replay calls it after filling and before checking
+the button, including during resets. Call the same helper yourself in
+`edit` before clicking Save. It must finish within eight seconds and
+must not save or change either field.
+
+```js
+export async function beforeSave(page) {
+  await page.keyboard.press('Tab');
+  await page.getByText('Ready to save').waitFor();
+}
+```
+
 ## Cross-check a saved record
 
 A fresh tab can still load a stale value from local storage. If you have a
@@ -480,8 +493,9 @@ fresh editor check. For an HTTP 301 after a form POST, provide a
 [read helper](#cross-check-a-saved-record). The browser must navigate
 directly to a successful same-origin GET. A redirect alone cannot confirm
 that the values were saved. Nested data, transformed values, autosaves, additional
-controls and dynamic selectors can prevent a match. Except for the verified
-conflict retry, additional same-origin writes on the demonstration tab or
+controls and dynamic selectors can prevent a match. Except for a verified
+conflict retry or a [verified group](#when-one-click-sends-multiple-writes),
+additional same-origin writes on the demonstration tab or
 any replay tab stop the check.
 Monitoring starts after navigation and `open`. On `main` (unreleased) it
 also covers the fresh tabs that check the demonstration and the final
@@ -529,9 +543,59 @@ embedded in a string. Hidden bodies, redirects and unsupported formats
 can prevent the comparison. Have the driver wait for the entire save so
 a late request doesn't escape observation.
 
-The match only describes the submitted data. The recorder stops without
+By default the match only describes the submitted data. The recorder stops without
 replaying either request or writing a regression.
 
-Inspect both operations. For a known multi-step save, use
-[concurrentEdit](concurrent-edit.md#when-one-button-sends-two-requests)
-with a helper that waits for the whole operation.
+### Verify a group of writes
+
+On `main` (unreleased), if you know what every request should do, add
+`verifyWrites` alongside [`read`](#cross-check-a-saved-record) in your driver
+or helper module. The app still makes all requests with one click.
+Stateprint never sends a selected request in isolation.
+
+For example, a preferences request might precede the profile update.
+Check application-level errors and the effect of the first request too.
+Here `readPreferences` is your own independent storage check.
+
+```js
+export async function verifyWrites(responses, primary) {
+  if (responses.length !== 2 || primary !== 1) return false;
+  const [preferences, profile] = responses;
+  if (new URL(preferences.url()).pathname !== '/preferences') return false;
+  if (new URL(profile.url()).pathname !== '/profile') return false;
+  return (await preferences.json()).ok === true &&
+    (await profile.json()).ok === true &&
+    (await readPreferences()).theme === 'dark';
+}
+```
+
+The helper receives Playwright responses in **request order** and the
+zero-based index of the request containing both demonstrated values.
+It must return `true` within the eight-second group check. A missing
+response, rejection or exception stops the run. A 409 or 412 on the
+matched primary request in a complete group reports a conflict. The
+helper only runs for accepted responses. Generated tests reuse
+the helpers on every save. The JSON report includes `writesPerSave`.
+
+- Use two to four same-origin writes from the main frame. Exactly one
+  request must carry both edits. Each companion must be a successful
+  fetch or XHR with JSON or URL-encoded top-level strings. Multipart
+  companions stop recording because the boundary changes between saves.
+  All fetch and XHR responses in a group, including the primary one,
+  must be 2xx. Only native forms can redirect in a group.
+  Companion keys and values must not overlap the two edits. Split updates,
+  retries and ambiguous groups stop the check.
+- Disable external analytics. Replay blocks cross-origin writes from the
+  saving tab during a group, including after a fetch-based save. A native
+  form can load a new page whose own requests fall outside this check.
+- Replay compares the order, method, path, query, media type and resource
+  type, plus each companion's exact request body. Changing timestamps
+  or rotating tokens in those values can stop replay. The spec contains
+  SHA-256 digests of this information. Treat it as sensitive.
+- A native form may submit after a script clicks the same button again
+  with the same two edits. Navigation can make earlier response bodies
+  unreadable. Verify those effects in storage.
+- Verification happens after real writes. A rejected group can leave
+  partial changes behind. Only the two recorded fields are checked for
+  lost edits. Use [concurrentEdit](concurrent-edit.md#when-one-button-sends-two-requests)
+  to test independent changes to other records or fields.

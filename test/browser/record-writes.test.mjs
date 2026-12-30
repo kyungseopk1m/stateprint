@@ -1386,3 +1386,74 @@ test('blocks cross-origin form writes but allows requests from the landing page'
   await replay(context, recording, 'serial:first', landing, read);
   assert.equal(posts, 2);
 });
+
+test('keeps the exact icon font prefix on a Save button', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const icon = (glyph) => async (page) => {
+    await page.addStyleTag({ content: 'i::before {content: "' + glyph + '"}' });
+    await page.locator('button').evaluate((el) => { el.innerHTML = '<i></i> Save Changes'; });
+  };
+  const open = icon('\uf0c7');
+  const { recording } = await capture(context, url, editSecond, open, read);
+  assert.equal(recording.button, '\uf0c7 Save Changes');
+  await assert.rejects(replay(context, recording, 'serial:first', icon('\uf014'), read), /recorded Save/);
+  assert.equal(writes(), 1);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('checks the companion request before a scripted second click submits the form', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  let companion = 0;
+  const open = (keyword) => async (page) => {
+    await page.route('**/keywords', (route) => {
+      companion++;
+      return route.fulfill({ body: 'ok' });
+    });
+    await page.locator('button').evaluate((button, keyword) => {
+      button.onclick = async (event) => {
+        event.preventDefault();
+        const response = await fetch('/keywords', { method: 'POST', body: new URLSearchParams({ keyword }) });
+        await response.text();
+        button.onclick = null;
+        button.click();
+      };
+    }, keyword);
+  };
+  let checks = 0;
+  const hooks = {
+    verifyWrites: ([first, second], primary) => {
+      checks++;
+      return primary === 1 && first.status() === 200 && second.status() === 303;
+    },
+  };
+  const { recording } = await capture(context, url, edit, open(''), read, hooks);
+  await assert.rejects(replay(context, recording, 'serial:first', open('changed'), read, undefined, hooks),
+    /Blocked an unexpected write/);
+  assert.equal(companion, 1);
+  assert.equal(writes(), 1);
+  const rejected = async (page) => {
+    await open('')(page);
+    await page.route(url, (route) => route.fulfill({ status: 500 }));
+  };
+  await assert.rejects(replay(context, recording, 'serial:first', rejected, read, undefined, hooks),
+    /Write failed/);
+  assert.equal(checks, 1);
+  await replay(context, recording, 'serial:first', open(''), read, undefined, hooks);
+  assert.equal(companion, 4);
+  assert.equal(checks, 3);
+  assert.equal(writes(), 3);
+});
+
+test('ignores the glyph of a hidden icon on a Save button', async (t) => {
+  const { context, url, edit, read } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = async (page) => {
+    await page.addStyleTag({ content: 'i::before {content: "\uf0c7"}' });
+    await page.locator('button').evaluate((el) => {
+      el.innerHTML = '<i style="visibility:hidden"></i>Save';
+    });
+  };
+  const { recording } = await capture(context, url, edit, open, read);
+  assert.equal(recording.button, 'Save');
+  await replay(context, recording, 'serial:first', open, read);
+});
