@@ -46,7 +46,9 @@ text. Review it locally. The CLI does not copy browser state into the spec.
 The following changes are on `main` and have not shipped yet.
 
 - Re-record native form submissions to get the new destination checks.
-  Older specs still run but lack the `formPost` marker.
+  Specs from 0.4.0 lack the `formPost` marker and skip these checks.
+  If a development build recorded `formPost` without `formIdentity`,
+  replay will block a form containing recognized IDs. Record it again.
 - A change between scenarios stops the run before reset, even if both
   values appeared in the demonstration. An invalid scenario never triggers a reset.
 - A failed final check returns exit 2 at `verify` without writing a spec.
@@ -247,10 +249,23 @@ the first three scenarios and omits the last one because its outcome is
 uncertain.
 With a read helper, replay compares fresh editor values with storage after
 closing the verification tab. At the end of each scenario, it waits 350 ms
-after closing the last verification tab before reading storage. The final
-check calls the helper before closing its tab and again 350 ms after closing it. This can catch a save on `pagehide` even if
-Playwright misses the request. Without a helper the last snapshot comes
-from the open page. Changes after the last read can still go unnoticed.
+by default after closing the last verification tab before reading storage.
+The final check calls the helper before closing its tab and again after
+the delay. This can catch a save on `pagehide` even if Playwright misses it.
+
+If your app flushes edits later, increase that delay in milliseconds.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --helpers profile.mjs --settle-ms 1200
+```
+
+Use an integer from 350 to 10000. The generated spec keeps this setting.
+When set, replay also waits after closing the setup tab before checking
+the starting values for each scenario.
+Without a read helper the option delays opening the last verification tab
+of each scenario. It cannot see changes caused by closing that tab.
+The delay does not extend the conflict retry window or retry a save.
+Changes after the last read can still go unnoticed.
 
 Some editors handle a conflict by retrying the change themselves. Stateprint
 never sends a retry. With a [read helper](#cross-check-a-saved-record), it
@@ -410,12 +425,34 @@ For new recordings of native form POSTs, replay checks the effective method,
 origin and path before clicking, including button overrides. It also checks
 for changes to the action during the click and at form submission.
 Native form POST destinations with a query are rejected because the
-query could identify a different record. The method, origin and path do
-not identify records selected by hidden fields, cookies or JavaScript.
-Stateprint does not compare hidden IDs. If they can change, verify the
-record ID in your own save helper before submitting. These checks cannot prevent JavaScript from sending a
-different request or bypassing the submit event. An unexpected request
-may already have reached the server when Stateprint reports it.
+query could identify a different record.
+
+For a recorded native form POST, replay also checks the outgoing request
+through Playwright routing just before the save click. It allows one
+top-level POST matching the recorded origin and path, without a query.
+If a script replaces that submission with a different POST, replay blocks
+the intercepted request. Until the destination page opens, a cross-origin
+write from the form tab also stops replay. Disable analytics that send
+requests on Save. The guard cannot tell those requests apart from a
+scripted submission to another site. Loading an iframe with GET is fine.
+Routing disables the HTTP cache. Replay stops if
+a service worker controls the editor.
+
+Stateprint compares identifier fields in the submitted form body, including
+hidden controls. It recognizes names such as `id`, `project_id`, `userId`,
+`profile[id]`, `userid`, `id[]`, `uuid` and `pk`. Adding, removing, reordering or changing
+these entries stops replay. The recording contains a SHA-256 digest of
+the selected name/value pairs. Treat it as sensitive. Replay checks the two
+edited fields against their expected values for each save, even when
+their names look like IDs. Other fields such
+as rotating CSRF tokens are free to change unless their names also match.
+
+This guard applies to intercepted requests from the replaying form tab.
+It does not protect the original demonstration, setup, other tabs,
+redirect chains, requests rewritten by other route handlers or edits
+recorded as JavaScript requests. Cookies and application-specific keys may
+select another record even when the identifiers match. For those cases
+use a save helper that checks the record identity before sending.
 
 If buttons share a name and neither an identifier nor a fieldset
 distinguishes them, the recorder stops. Give the intended button a
@@ -449,7 +486,7 @@ any replay tab stop the check.
 Monitoring starts after navigation and `open`. On `main` (unreleased) it
 also covers the fresh tabs that check the demonstration and the final
 state. These tabs close as soon as the read finishes. With a read helper,
-the final storage check follows 350 ms later. A write observed in either
+the final storage check follows the configured delay. A write observed in either
 tab or a storage change across the final close stops the comparison.
 If the final read cannot be trusted, `left` is `null`. Calling `leftover`
 directly throws in both cases. The check cannot prevent an outgoing

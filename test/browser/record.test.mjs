@@ -43,6 +43,7 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
       '--write',
       'lost.spec.ts',
     ];
+    if (mode === 'full') args.push('--settle-ms', '550');
     const r = await run(cwd, ...args);
     const expected = mode === 'full' ? 3 : mode === 'patch' ? 0 : 2;
     assert.equal(r.code, expected, r.stdout + r.stderr);
@@ -69,6 +70,7 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
     assert.equal(report.results.length, 4);
     assert.deepEqual(report.left, ['original', mode === 'full' ? 'demonstrated' : 'original']);
     if (mode === 'full') {
+      assert.match(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /"settleMs": 550/);
       const replay = await run(
         cwd,
         resolve('node_modules/playwright/cli.js'),
@@ -107,6 +109,7 @@ test('rejects bad arguments before the driver runs', async (t) => {
   );
   for (const args of [
     ['http://localhost:8080', '--write', 'missing/lost.spec.ts'],
+    ...['349', '500.5', '10001', 'NaN'].map((n) => ['http://localhost', '--settle-ms', n]),
     ['https://example.com'],
     ['http://127.0.0.1/?q=private'],
     ['http://localhost:8080', '--storage-state='],

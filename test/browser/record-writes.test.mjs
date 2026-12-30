@@ -9,19 +9,20 @@ import { capture, leftover, replay } from '../../dist/record.js';
 async function editor(
   t,
   mode,
-  { conflictAt, fixedResponse, revertTitle, afterSave, redirect = 303, landing = '/' } = {},
+  { conflictAt, fixedResponse, revertTitle, afterSave, titleKey = 'title', redirect = 303, landing = '/' } = {},
 ) {
   let row = { title: 'Draft', notes: 'One\nTwo' };
   let writes = 0;
   let readsAfterSave = 0;
   const server = createServer(async (req, res) => {
     if (req.method === 'GET') {
+      if (req.url === '/thanks') return res.end('<iframe src="/"></iframe>');
       if (req.url === '/failed') return res.writeHead(500).end();
       if (req.url === '/again') return res.writeHead(302, { Location: '/' }).end();
       if (afterSave && writes === 3 && req.url === '/') row = afterSave(++readsAfterSave, row);
       res.setHeader('Content-Type', 'text/html');
       return res.end(`<form method="post" enctype="${mode}">
-        <input data-testid="heading" data-name="acc-title" name="title" value="${row.title}">
+        <input data-testid="heading" data-name="acc-title" name="${titleKey}" value="${row.title}">
         <textarea name="notes">${row.notes}</textarea>
         <button>Save</button></form>`);
     }
@@ -38,7 +39,7 @@ async function editor(
       return res.end(JSON.stringify(row));
     }
     const fields = await body.formData();
-    row = { title: fields.get('title'), notes: fields.get('notes') };
+    row = { title: fields.get(titleKey), notes: fields.get('notes') };
     const location = typeof landing === 'function' ? landing(attempt) : landing;
     res.writeHead(redirect, { Location: location });
     res.end();
@@ -1219,3 +1220,169 @@ for (const method of ['submit', 'requestSubmit', 'requestSubmit with original bu
     assert.equal(writes(), 1);
   });
 }
+
+for (const mode of ['hidden', 'removed', 'late path', 'late id', 'changed method', 'fetch']) {
+  test('blocks a different record before sending the form: ' + mode, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const setup = (page) => page.locator('form').evaluate((form) => {
+      form.insertAdjacentHTML('beforeend', '<input type="hidden" name="profile[id]" value="fixture-42">');
+    });
+    const { recording } = await capture(context, url, edit, setup, read);
+    assert.ok(!JSON.stringify(recording).includes('fixture-42'));
+    const open = async (page) => {
+      await setup(page);
+      await page.locator('form').evaluate((form, mode) => {
+        const id = form.querySelector('input[type=hidden]');
+        if (mode === 'hidden') id.value = 'fixture-43';
+        if (mode === 'removed') id.remove();
+        if (mode === 'hidden' || mode === 'removed') return;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          await new Promise((done) => setTimeout(done, 15));
+          if (mode === 'late path') form.action = '/other';
+          if (mode === 'late id') id.value = 'fixture-43';
+          if (mode === 'changed method') form.method = 'get';
+          if (mode === 'fetch') return fetch('/other', { method: 'POST', body: new FormData(form) });
+          form.submit();
+        };
+      }, mode);
+    };
+    await assert.rejects(replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read),
+      /Blocked a form submission/);
+    assert.equal(writes(), 1);
+  });
+}
+
+for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded']) {
+  test('keeps stable IDs and accepts rotating CSRF fields in ' + type, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, type);
+    let visits = 0;
+    const open = (page) => page.locator('form').evaluate((form, visit) => {
+      form.insertAdjacentHTML('beforeend',
+        '<input type="hidden" name="id" value="fixture-42">' +
+        '<input type="hidden" name="_csrf" value="nonce-' + visit + '">',
+      );
+    }, ++visits);
+    const { recording } = await capture(context, url, edit, open, read);
+    assert.match(recording.formIdentity, /^[0-9a-f]{64}$/);
+    assert.doesNotMatch(JSON.stringify(recording), /fixture-42|nonce-/);
+    await replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read);
+    assert.equal(writes(), 3);
+  });
+}
+
+test('allows extra time for a write on verification tab close', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = async (page) => {
+    page.once('close', () => {
+      setTimeout(() => { read().title = 'Late'; }, 450);
+    });
+  };
+  await assert.rejects(leftover(context, { ...recording, settleMs: 750 }, open, read), /changed/);
+  assert.equal(writes(), 1);
+});
+
+for (const options of [{ titleKey: 'tax_id' }, { landing: '/thanks' }]) {
+  test('accepts a native save with ' + JSON.stringify(options), async (t) => {
+    const { context, url, edit, writes } = await editor(t, 'application/x-www-form-urlencoded', options);
+    const { recording } = await capture(context, url, edit);
+    await replay(context, recording, 'serial:first');
+    assert.equal(writes(), 3);
+  });
+}
+
+for (const helper of [true, false]) {
+  test('waits for a late write in replay, reader=' + helper, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const reader = helper ? read : undefined;
+    const { recording } = await capture(context, url, edit, undefined, reader);
+    let checks = 0;
+    const open = async (page) => {
+      if (writes() === 3 && ++checks === 2)
+        page.once('close', () => setTimeout(() => { read().title = 'Late'; }, 450));
+    };
+    await assert.rejects(
+      replay(context, { ...recording, settleMs: 800 }, 'serial:first', open, reader),
+      helper ? /stored values disagree/ : /changed after closing/,
+    );
+    assert.equal(writes(), 3);
+  });
+}
+
+for (const key of ['userid', 'id[]', 'title']) {
+  test('checks the serialized value of ' + key + ' before posting', async (t) => {
+    const { context, url, edit, writes } = await editor(t, 'multipart/form-data');
+    const setup = (page) => page.locator('form').evaluate((form) => {
+      form.insertAdjacentHTML('beforeend',
+        '<input type="hidden" name="userid" value="42">' +
+        '<input type="hidden" name="id[]" value="1"><input type="hidden" name="id[]" value="2">',
+      );
+    });
+    const { recording } = await capture(context, url, edit, setup);
+    const open = async (page) => {
+      await setup(page);
+      await page.locator('form').evaluate((form, key) => {
+        form.addEventListener('formdata', (event) => event.formData.set(key, '3'));
+      }, key);
+    };
+    await assert.rejects(replay(context, recording, 'serial:first', open), /Blocked a form submission/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('waits for the setup tab to flush before starting a scenario', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  let first = true;
+  const open = async (page) => {
+    if (first) page.once('close', () => setTimeout(() => { read().title = 'Late'; }, 450));
+    first = false;
+  };
+  await assert.rejects(
+    replay(context, { ...recording, settleMs: 800 }, 'serial:first', open, read),
+    /Reset failed/,
+  );
+  assert.equal(writes(), 1);
+});
+
+test('allows an iframe to load while clicking Save', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) => page.locator('button').evaluate((button) => {
+    button.onmousedown = () => {
+      const frame = document.createElement('iframe');
+      frame.src = '/frame';
+      document.body.append(frame);
+    };
+  });
+  const { recording } = await capture(context, url, edit, open, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('blocks cross-origin form writes but allows requests from the landing page', async (t) => {
+  const { context, url, edit, read } = await editor(t, 'application/x-www-form-urlencoded');
+  let posts = 0;
+  const other = createServer((req, res) => {
+    if (req.method === 'POST') posts++;
+    res.end();
+  });
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = (page) => page.locator('form').evaluate((form, target) => {
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      fetch(target, { method: 'POST', mode: 'no-cors', body: new FormData(form) });
+    };
+  }, 'http://127.0.0.1:' + other.address().port);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /Blocked a form submission/);
+  assert.equal(posts, 0);
+
+  const landing = (page) => page.addInitScript((target) => {
+    fetch(target, { method: 'POST', mode: 'no-cors', body: 'loaded' });
+  }, 'http://127.0.0.1:' + other.address().port);
+  await replay(context, recording, 'serial:first', landing, read);
+  assert.equal(posts, 2);
+});

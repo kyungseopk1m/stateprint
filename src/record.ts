@@ -1,10 +1,10 @@
+import { createHash } from 'node:crypto';
 import type { BrowserContext, Page, Request } from 'playwright';
 import { wait } from './check.js';
 import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
 import { editCases, concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
-
-const writeWindowMs = 350;
+import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
@@ -16,6 +16,8 @@ type Recording = SaveButton & {
   method: string;
   path: string;
   formPost?: true;
+  formIdentity?: string;
+  settleMs?: number;
   keys: string[];
   requiresReader?: boolean;
   matchedBy?: 'response' | 'form';
@@ -294,6 +296,35 @@ async function formFields(type: string, data: string) {
   return entries;
 }
 
+async function formIdentity(request: Request, keys: string[], values: string[]) {
+  const type = request.headers()['content-type'] ?? '';
+  const mime = type.split(';')[0]?.trim().toLowerCase();
+  const data = request.postData();
+  if (
+    !data ||
+    data.length > bodyLimit ||
+    (mime !== 'application/x-www-form-urlencoded' && mime !== 'multipart/form-data')
+  )
+    throw new RecordingError('Cannot verify the submitted form.');
+  const fields = await formFields(type, data);
+  if (!fields.length) throw new RecordingError('Cannot verify the submitted form.');
+  const ids: [string, string][] = [];
+  for (const [name, value] of fields) {
+    const index = keys.indexOf(name);
+    if (index >= 0) {
+      if (value !== values[index] || fields.filter(([key]) => key === name).length !== 1)
+        throw new RecordingError('Unexpected value in the submitted form.');
+      continue;
+    }
+    const key = name.replace(/[\[\]]+$/, '');
+    if (/(?:^|[.\[_-])(?:id|uuid|pk|userid)$/i.test(key) || /[a-z](?:Id|ID|Uuid|UUID)$/.test(key))
+      ids.push([name, value]);
+  }
+  if (!keys.every((key) => fields.some(([name]) => name === key)))
+    throw new RecordingError('Missing value in the submitted form.');
+  if (ids.length) return createHash('sha256').update(JSON.stringify(ids)).digest('hex');
+}
+
 async function responseFor(request: Request) {
   const response = await withinLimit(request.response());
   if (response?.fromServiceWorker())
@@ -543,16 +574,6 @@ export class WriteConflict extends Error {
 
 export class RecordingError extends Error {}
 
-async function withinLimit<T>(operation: Promise<T>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    operation,
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), 8000);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 async function snapshot(context: BrowserContext, url: string, reader: Reader) {
   localUrl(url);
   const row = await withinLimit(loadStoredRecord(() => reader(context.request, url))).catch(
@@ -752,12 +773,14 @@ export async function capture(
       }
       if (matches) await saveButton(fresh, click);
     });
+    let identity: string | undefined;
     if (req.isNavigationRequest()) {
       const target = new URL(req.url());
       if (!submitted || target.search || click.submitPath !== target.pathname)
         throw new RecordingError(
           'The recorded Save button needs a stable native form POST destination without a query.',
         );
+      identity = await formIdentity(req, keys, values);
     }
     if (reader) {
       const after = await snapshot(context, url, reader);
@@ -778,6 +801,7 @@ export async function capture(
         url,
         method: req.method(),
         ...(req.isNavigationRequest() && { formPost: true as const }),
+        ...(identity && { formIdentity: identity }),
         path: new URL(req.url()).pathname,
       },
     };
@@ -799,6 +823,7 @@ export async function leftover(
 ) {
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
+  const delay = settleDelay(r.settleMs);
   const values = await readEditor(context, r.url, open, async (page) => {
     if (reader) {
       const pick = await snapshot(context, r.url, reader);
@@ -809,7 +834,7 @@ export async function leftover(
     return inputs;
   });
   if (reader) {
-    await wait(writeWindowMs);
+    await wait(delay);
     const stored = await snapshot(context, r.url, reader);
     const current = stored(r.keys, r.matchedBy === 'form');
     if (current.some((value, i) => value !== values[i]))
@@ -854,9 +879,12 @@ export async function replay(
     !Array.isArray(expectedStart) || expectedStart.length !== 2 ||
     !Array.from(expectedStart).every((value) => value === 'original' || value === 'demonstrated')
   )) throw new TypeError('Expected two recorded starting values.');
+  const delay = settleDelay(r.settleMs);
   const origin = localUrl(r.url).origin;
   if (
     !['POST', 'PUT', 'PATCH'].includes(r.method) ||
+    (r.formIdentity !== undefined &&
+      (!r.formPost || typeof r.formIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(r.formIdentity))) ||
     (r.formPost !== undefined && (r.formPost !== true || r.method !== 'POST')) ||
     typeof r.path !== 'string' || !r.path.startsWith('/') || /[?#]/.test(r.path)
   ) throw new RecordingError('Invalid recorded write destination.');
@@ -868,7 +896,10 @@ export async function replay(
   let retriedAfter: 409 | 412 | undefined;
   let saveStatus: number | undefined;
   let observed: ObservedPair | undefined;
+  let blocked = false;
   function checkWrites() {
+    if (blocked)
+      throw new RecordingError('Blocked a form submission with an unexpected destination or record ID.');
     if (pending.size) throw new RecordingError('Unexpected write observed.');
   }
   const load = async () => {
@@ -897,18 +928,65 @@ export async function replay(
   }
   const read = async (final = false) => {
     checkWrites();
+    if (!reader && final && r.settleMs !== undefined) await wait(delay);
     const p = await load();
     const state = await inspect(p).finally(async () => {
       await p.close();
       checkWrites();
     });
-    if (reader && final) await wait(writeWindowMs);
+    if (reader && final) await wait(delay);
     await verifyState(state);
     if (retriedAfter && (state.a !== a.before || state.b !== b.before))
       throw new RecordingError('Could not confirm both changes after a conflict retry.');
     observed = [recordedState(a, state.a), recordedState(b, state.b)];
     return state;
   };
+  async function submitForm(page: Page, click: () => Promise<void>, expected: string[]) {
+    if (await page.evaluate(() => !!navigator.serviceWorker?.controller))
+      throw new RecordingError('A service worker controls the form. Use --block-service-workers.');
+    let notify: (request: Request | null) => void;
+    const submitted = new Promise<Request | null>((resolve) => {
+      notify = resolve;
+    });
+    let sent = false;
+    let landed = false;
+    page.on('framenavigated', (frame) => {
+      if (sent && frame === page.mainFrame()) landed = true;
+    });
+    await page.route('**/*', async (route, request) => {
+      const navigation = request.isNavigationRequest();
+      if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) {
+        if (sent || !navigation || request.frame() !== page.mainFrame()) return route.fallback();
+      }
+      const url = new URL(request.url());
+      if (landed && !navigation && url.origin !== origin) return route.fallback();
+      if (
+        !sent &&
+        navigation &&
+        request.method() === 'POST' &&
+        url.origin === origin &&
+        url.pathname === r.path &&
+        !url.search
+      ) {
+        sent = true;
+        const matches = await formIdentity(request, r.keys, expected)
+          .then((id) => id === r.formIdentity && request.frame() === page.mainFrame())
+          .catch(() => false);
+        if (matches && !blocked) {
+          notify(request);
+          return route.fallback();
+        }
+      }
+      blocked = true;
+      notify(null);
+      await route.abort();
+    });
+    checkWrites();
+    const [write] = await Promise.all([withinLimit(submitted), click()]);
+    if (blocked) checkWrites();
+    if (!write) throw new RecordingError('No form submission observed.');
+    return write;
+  }
   async function save(
     p: Page,
     changes: [Field, string][],
@@ -928,10 +1006,9 @@ export async function replay(
     });
     const click = await saveButton(p, r, expected);
     checkEditor();
-    const [write] = await Promise.all([
-      p.waitForRequest((q) => isWrite(q, origin)),
-      click(),
-    ]);
+    const write = r.formPost
+      ? await submitForm(p, click, expected)
+      : (await Promise.all([p.waitForRequest((q) => isWrite(q, origin)), click()]))[0];
     if (
       !pending.delete(write) ||
       write.method() !== r.method ||
@@ -985,7 +1062,9 @@ export async function replay(
     if (changed.length) await save(p, changed, 'reset');
   } finally {
     await p.close();
+    checkWrites();
   }
+  if (r.settleMs !== undefined) await wait(delay);
   const baseline = await read();
   if (baseline.a !== a.after || baseline.b !== b.after) throw new RecordingError('Reset failed.');
   const change = (field: 'a' | 'b', f: Field) => ({

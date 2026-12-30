@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { SaveMismatch } from './record-mismatch.js';
+import { settleDelay } from './record-timing.js';
 import { writeSpec } from './spec-file.js';
 import {
   capture,
@@ -102,6 +103,7 @@ export async function record(args: string[]) {
       json: { type: 'boolean' },
       driver: { type: 'string' },
       helpers: { type: 'string' },
+      'settle-ms': { type: 'string' },
       'storage-state': { type: 'string' },
       'block-service-workers': { type: 'boolean' },
       'ignore-https-errors': { type: 'boolean' },
@@ -110,7 +112,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
     );
     return;
   }
@@ -121,6 +123,7 @@ export async function record(args: string[]) {
   if (v.driver && v.helpers) throw new Error('Choose either --helpers or --driver.');
   if (!v.driver && !process.stdin.isTTY)
     throw new Error('Use a terminal for interactive recording or provide --driver for automation.');
+  const delay = v['settle-ms'] === undefined ? undefined : settleDelay(Number(v['settle-ms']));
   const url = localUrl(positionals[0]!).href;
   if (v.write !== undefined && (!v.write.endsWith('.spec.ts') || existsSync(v.write)))
     throw new Error('Choose a new .spec.ts path.');
@@ -237,6 +240,7 @@ export async function record(args: string[]) {
       driver?.read,
     );
     const { recording } = captured;
+    if (delay !== undefined) recording.settleMs = delay;
     if (!edit) {
       stage = 'confirm';
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
