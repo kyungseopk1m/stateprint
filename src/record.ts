@@ -1161,11 +1161,15 @@ export async function replay(
   let saveStatus: number | undefined;
   let rejectionReported = false;
   let observed: ObservedPair | undefined;
-  let blocked = false;
+  let blocked: false | 'ids' | 'unexpected' = false;
   function checkWrites() {
     if (blocked && batch) throw new RecordingError('Blocked an unexpected write in the group.');
+    if (blocked === 'ids' && !r.formIdentity)
+      throw new RecordingError('Blocked a form submission with IDs missing from the recording. Record the edit again.');
+    if (blocked === 'ids')
+      throw new RecordingError('Blocked a form submission because the submitted ID fields changed. Check the record and any rotating hidden IDs.');
     if (blocked)
-      throw new RecordingError('Blocked a form submission with an unexpected destination or record ID.');
+      throw new RecordingError('Blocked a form submission with an unexpected destination, transport or payload.');
     if (pending.size) throw new RecordingError('Unexpected write observed.');
   }
   const load = async () => {
@@ -1242,15 +1246,19 @@ export async function replay(
         if (main && r.formPost) {
           const transport = r.formPost === 'xhr' ? !navigation && request.resourceType() === 'xhr' : navigation;
           matches = transport && request.method() === 'POST' && url.pathname === r.path &&
-            queryDigest(url) === r.formQuery && await formIdentity(request, r.keys, expected, r.task, r.span)
-              .then((id) => id === r.formIdentity).catch(() => false);
+            queryDigest(url) === r.formQuery;
+          if (matches) {
+            const id = await formIdentity(request, r.keys, expected, r.task, r.span).catch(() => null);
+            matches = id !== null && id === r.formIdentity;
+            if (!matches && id !== null) blocked ||= 'ids';
+          }
         }
         if (matches && !blocked) {
           if (index + 1 === (batch?.steps.length ?? 1)) notify();
           return route.fallback();
         }
       }
-      blocked = true;
+      blocked ||= 'unexpected';
       notify();
       await route.abort();
     });

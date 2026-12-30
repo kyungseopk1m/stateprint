@@ -546,6 +546,13 @@ edited fields against their expected values for each save, even when
 their names look like IDs. Other fields such
 as rotating CSRF tokens are free to change unless their names also match.
 
+If replay reports that submitted ID fields changed, check both the
+record identity and any hidden fields that rotate on each visit or save.
+For example, Drupal 11.5.1 issued a new `form_build_id` each time we
+opened a Page from the content list. We verified the first save in
+SQLite, but replay stopped before sending the next submission.
+Use a separate Playwright test when those IDs must change.
+
 This guard applies to intercepted requests from the replaying form tab.
 It does not protect the original demonstration, setup, other tabs,
 redirect chains, requests rewritten by other route handlers or edits

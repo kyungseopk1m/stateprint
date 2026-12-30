@@ -1284,7 +1284,9 @@ for (const mode of ['hidden', 'removed', 'late path', 'late id', 'changed method
       }, mode);
     };
     await assert.rejects(replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read),
-      /Blocked a form submission/);
+      ['hidden', 'removed', 'late id'].includes(mode)
+        ? /submitted ID fields changed/
+        : /Blocked a form submission with an unexpected/);
     assert.equal(writes(), 1);
   });
 }
@@ -1302,6 +1304,10 @@ for (const type of ['multipart/form-data', 'application/x-www-form-urlencoded'])
     const { recording } = await capture(context, url, edit, open, read);
     assert.match(recording.formIdentity, /^[0-9a-f]{64}$/);
     assert.doesNotMatch(JSON.stringify(recording), /fixture-42|nonce-/);
+    const legacy = { ...recording };
+    delete legacy.formIdentity;
+    await assert.rejects(replay(context, legacy, 'serial:first', open, read), /Record the edit again/);
+    assert.equal(writes(), 1);
     await replay(context, JSON.parse(JSON.stringify(recording)), 'serial:first', open, read);
     assert.equal(writes(), 3);
   });
@@ -1362,7 +1368,8 @@ for (const key of ['userid', 'id[]', 'title']) {
         form.addEventListener('formdata', (event) => event.formData.set(key, '3'));
       }, key);
     };
-    await assert.rejects(replay(context, recording, 'serial:first', open), /Blocked a form submission/);
+    await assert.rejects(replay(context, recording, 'serial:first', open),
+      key === 'title' ? /Blocked a form submission with an unexpected/ : /submitted ID fields changed/);
     assert.equal(writes(), 1);
   });
 }
@@ -1583,7 +1590,7 @@ test('checks a toolbar action and the submitted task on a delegated save', async
   const { recording } = await capture(context, url, edit, open, read);
   assert.equal(recording.task, 'category.apply');
   await assert.rejects(replay(context, recording, 'serial:first', toolbar('other'), read), /form destination/);
-  await assert.rejects(replay(context, recording, 'serial:first', toolbar('late'), read), /Blocked a form/);
+  await assert.rejects(replay(context, recording, 'serial:first', toolbar('late'), read), /Blocked a form submission with an unexpected/);
   assert.equal(writes(), 1);
   await replay(context, recording, 'serial:first', open, read);
   assert.equal(writes(), 3);
@@ -1727,6 +1734,10 @@ test('blocks a rotating form build ID before replay writes', async (t) => {
     form.insertAdjacentHTML('beforeend', '<input type="hidden" name="form_build_id" value="build-' + visit + '">');
   }, ++visits);
   const { recording } = await capture(context, url, edit, open, read);
-  await assert.rejects(replay(context, recording, 'serial:first', open, read), /Blocked a form submission/);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), error => {
+    assert.match(error.message, /submitted ID fields changed/);
+    assert.doesNotMatch(error.message, /form_build_id|build-/);
+    return true;
+  });
   assert.equal(writes(), 1);
 });
