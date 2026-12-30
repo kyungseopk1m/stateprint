@@ -19,3 +19,11 @@ export class SaveMismatch extends ConcurrentEditError {
     this.mismatch = { save, httpStatus, expected, observed };
   }
 }
+
+export class SaveRejected extends SaveMismatch {
+  constructor(error: ConcurrentEditError, observed: ObservedPair) {
+    super(error, 200, observed);
+    this.name = 'SaveRejected';
+    this.message = 'The application rejected the second save (HTTP 200).';
+  }
+}

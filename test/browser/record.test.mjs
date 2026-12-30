@@ -371,6 +371,95 @@ export async function open(page) {
   });
 }
 
+const rejected = `let writes = 0;
+export async function open(page) {
+  await page.route('**/profile', async route => {
+    if (++writes === 6)
+      return route.fulfill({ json: { error: 'private' } });
+    await route.continue();
+  });
+}`;
+
+for (const [signal, status] of [
+  ["(await response.json()).error === 'private'", 'rejected'],
+  ["'true'", 'inconclusive'],
+  ['Promise.reject(new Error("private"))', 'inconclusive'],
+]) {
+  test('checks the rejection signal before reporting a stale save: ' + signal, async (t) => {
+    const driver = rejected + read + 'export async function isRejected(response) { return ' + signal + '; }';
+    const { code, result, spec, server } = await recordWith(t, 'patch', driver);
+    assert.equal(code, 2);
+    assert.equal(result.status, status);
+    assert.equal(result.reason, 'SECOND_SAVE_MISMATCH');
+    assert.equal(result.stage, 'stale:first');
+    assert.deepEqual(result.left, ['original', 'demonstrated']);
+    assert.equal(server.writes.length, 5);
+    assert.ok(!existsSync(spec));
+  });
+}
+
+for (const attempt of [3, 4]) {
+  test('withdraws the rejection on storage check ' + attempt, async (t) => {
+    const driver = rejected + `
+let reads = 0;
+export const isRejected = () => true;
+export function read(request, url) {
+  if (writes === 6 && ++reads >= ${attempt}) return { name: 'Lee', city: 'London' };
+  return request.get(new URL('/profile', url).href);
+}`;
+    const { code, result, spec, server } = await recordWith(t, 'patch', driver);
+    assert.equal(code, 2);
+    assert.equal(result.status, 'inconclusive');
+    assert.equal(result.reason, 'SECOND_SAVE_MISMATCH');
+    assert.deepEqual(result.mismatch.observed, ['original', 'demonstrated']);
+    assert.deepEqual(result.left, ['original', 'original']);
+    assert.equal(server.writes.length, 5);
+    assert.ok(!existsSync(spec));
+  });
+}
+
+test('keeps a rollback after a successful read distinct from a rejection', async (t) => {
+  const driver = `let writes = 0;
+let reads = 0;
+export const isRejected = () => true;
+export async function open(page) {
+  page.on('request', request => { if (request.method() === 'PATCH') writes++; });
+  if (writes === 6 && ++reads > 1)
+    await page.getByLabel('City').evaluate(input => { input.value = 'York'; });
+}
+export function read(request, url) {
+  if (reads > 1) return { name: 'Lee', city: 'York' };
+  return request.get(new URL('/profile', url).href);
+}`;
+  const { code, result, spec } = await recordWith(t, 'patch', driver);
+  assert.equal(code, 2);
+  assert.equal(result.status, 'inconclusive');
+  assert.equal(result.reason, 'SECOND_SAVE_MISMATCH');
+  assert.deepEqual(result.left, ['original', 'demonstrated']);
+  assert.ok(!existsSync(spec));
+});
+
+test('keeps an earlier overwrite when the other order is rejected', async (t) => {
+  const driver = rejected.replace('=== 6', '=== 12') + read + 'export const isRejected = () => true;';
+  const { code, result, spec } = await recordWith(t, 'full', driver);
+  assert.equal(code, 2);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.stage, 'stale:second');
+  assert.deepEqual(result.results, [
+    { scenario: 'serial:first', outcome: 'preserved' },
+    { scenario: 'stale:first', outcome: 'overwritten' },
+    { scenario: 'serial:second', outcome: 'preserved' },
+  ]);
+  assert.ok(!existsSync(spec));
+});
+
+test('does not turn a confirmed overwrite into a rejection', async (t) => {
+  const { code, result, spec } = await recordWith(t, 'full', read + 'export const isRejected = () => true;');
+  assert.equal(code, 3);
+  assert.equal(result.status, 'possible-overwrite');
+  assert.ok(existsSync(spec));
+});
+
 test('explains a reverted field in the serial control without generating a regression', async (t) => {
   const driver = `let writes = 0;
 export async function open(page) {

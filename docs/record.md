@@ -215,7 +215,7 @@ fields are checked, so reset the fixture if a save also changes derived data.
 If either field holds an unknown value before a scenario, the run stops with
 `Unexpected starting values.` and leaves it alone. A change made by someone
 else **during** a scenario can still be overwritten. Ctrl+C during the run
-stops further saves before this check. After an `inconclusive`, `conflict` or
+stops further saves before this check. After an `inconclusive`, `conflict`, `rejected` or
 `interrupted` run, a save already sent can still finish later, so the listed
 states may be out of date. Interrupting the final read can leave `left` as
 `null`. Stateprint does not retry that read.
@@ -242,7 +242,8 @@ invalidate the comparison.
   and the current `stage`. The `phase` identifies the rejected write as
   `demonstration`, `reset`, `first-save` or `second-save`. Check the retained
   data and the app's policy. A rejection alone cannot prove that both
-  edits survived. Other incomplete runs return `inconclusive` or `cancelled`.
+  edits survived. A [confirmed HTTP 200 rejection](#identify-a-rejected-save-with-http-200)
+  returns `rejected`. Other incomplete runs return `inconclusive` or `cancelled`.
   None generates a regression.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error. If writing the spec fails after a confirmed
@@ -344,6 +345,51 @@ Check the response for validation or conflict messages and verify the
 record in storage. A delayed save or a transformed value can also explain
 a mismatch. Stateprint exits with code 2 and `inconclusive`. It does not
 retry the save or generate a regression.
+
+### Identify a rejected save with HTTP 200
+
+Some apps send a validation error with HTTP 200. On `main` (unreleased),
+export `isRejected` alongside a [read helper](#cross-check-a-saved-record)
+in the driver or helper module. Check a signal specific to the failed
+operation. For example, if your API returns an explicit error code:
+
+```js
+export async function isRejected(response) {
+  const body = await response.json();
+  return body.saved === false && body.code === 'stale_edit';
+}
+```
+
+The hook receives the Playwright response to a stale tab's second save
+for a single matched HTTP 200 write. It runs before the tab closes.
+It does not run during the demonstration, resets, serial controls or
+grouped writes. Keep it read-only. For HTML, check a specific alert in
+the response. Searching the whole page for an error phrase can match
+user content or an unrelated warning.
+
+Stateprint requires both an explicit `true` and evidence that the first
+edit survived while the second field stayed at its demonstrated value.
+It checks fresh editors against storage, repeats the check after closing
+both tabs and verifies `left` before reporting the rejection. A signal
+alone cannot override a preserved edit or a confirmed overwrite. A
+missing, failed or timed-out check leaves a mismatch inconclusive.
+If both edits were observed together before the second disappeared,
+Stateprint also leaves the mismatch inconclusive.
+
+The CLI stops with exit 2, `status: "rejected"` and the original
+`reason: "SECOND_SAVE_MISMATCH"`. It retains the field comparison,
+doesn't print the response and writes no spec. This only describes the
+two fields at the time of the check. Other side effects may have occurred.
+The CLI stops at the first rejection, so the other order may be untested.
+If an earlier order already exposed an overwrite, check `results` for
+the completed scenarios even when the run ends with `rejected`.
+
+For the replay API, pass `{ isRejected }` as the last argument after
+`expectedStart` and catch `SaveRejected` from `stateprint/record`.
+The hook is diagnostic and isn't embedded in a generated overwrite test.
+It runs only after matching a write. If the recorder normally identifies
+the fields in a response and the refusal omits them, the match can fail
+before the hook runs. See the [NetBox example](field-notes.md#netbox).
 
 ## Share a replay result
 

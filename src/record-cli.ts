@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { SaveMismatch } from './record-mismatch.js';
+import { SaveMismatch, SaveRejected } from './record-mismatch.js';
 import { settleDelay } from './record-timing.js';
 import { backgroundRule } from './record-background.js';
 import { randomUUID } from 'node:crypto';
@@ -167,6 +167,8 @@ export async function record(args: string[]) {
     throw new Error('Export open(page) as a function.');
   if (driver && 'read' in driver && typeof driver.read !== 'function')
     throw new Error('Export read(request, url) as a function.');
+  if (driver && 'isRejected' in driver && (typeof driver.isRejected !== 'function' || !driver.read))
+    throw new Error('Export isRejected(response) with a read helper.');
   if (driver && 'verifyWrites' in driver && (typeof driver.verifyWrites !== 'function' || !driver.read))
     throw new Error('Export verifyWrites(responses, primary) with a read helper.');
   if (driver && 'beforeSave' in driver && typeof driver.beforeSave !== 'function')
@@ -207,6 +209,7 @@ export async function record(args: string[]) {
   let backgroundWrites = 0;
   const hooks = {
     beforeSave: driver?.beforeSave,
+    isRejected: driver?.isRejected,
     verifyWrites: draft ? collect : driver?.verifyWrites,
     backgroundForm: driver?.backgroundForm,
     onBackgroundWrite() { backgroundWrites++; },
@@ -221,6 +224,8 @@ export async function record(args: string[]) {
     throw error;
   });
   let stage = 'setup';
+  const lost: EditCase[] = [];
+  const results: { scenario: EditCase; outcome: 'preserved' | 'overwritten'; retriedAfter?: number | undefined }[] = [];
   const slow = '\nA slow save may still finish after this check.';
   const cancelled = new Error('Cancelled.');
   const newContext = () =>
@@ -263,6 +268,10 @@ export async function record(args: string[]) {
       process.exitCode = 130;
       text += '\nInterrupted during the final read.';
       report = { ...report, status: 'interrupted' };
+    }
+    if (process.exitCode === 2 && lost.length && !('results' in report)) {
+      report = { ...report, results };
+      text += '\nEarlier overwrite: ' + lost.join(', ') + '. No regression was written.';
     }
     if (saved) {
       report = { ...report, resumed: true };
@@ -364,8 +373,6 @@ export async function record(args: string[]) {
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
     }
     let expected: RecordedPair = ['demonstrated', 'demonstrated'];
-    const lost: EditCase[] = [];
-    const results = [];
     for (const side of ['first', 'second'] as const) {
       for (const mode of ['serial', 'stale'] as const) {
         const scenario = `${mode}:${side}` as const;
@@ -459,6 +466,20 @@ export async function record(args: string[]) {
       });
     if (e instanceof SaveMismatch) {
       const { save, httpStatus, expected, observed } = e.mismatch;
+      if (e instanceof SaveRejected) {
+        left = await readLeft();
+        if (signal.aborted) {
+          process.exitCode = 130;
+          return await finish(stage + ' interrupted' + slow, { status: 'interrupted', stage });
+        }
+        if (left && left[0] === observed[0] && left[1] === observed[1])
+          return await finish(stage + ' ' + e.message + slow, {
+            status: 'rejected',
+            stage,
+            reason: e.code,
+            mismatch: e.mismatch,
+          });
+      }
       const lines = [
         stage + ' ' + e.code,
         `Save ${save} returned HTTP ${httpStatus}.`,

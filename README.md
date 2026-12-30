@@ -58,6 +58,10 @@ If one click sends several writes, [draft a verification helper](https://github.
 from one save. Add checks for the record and side effects, then
 [resume without repeating the edit](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#resume-after-one-demonstration).
 
+If your app returns HTTP 200 when it refuses an edit, [check the rejection
+against storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#identify-a-rejected-save-with-http-200)
+with the unreleased recorder.
+
 With Playwright and Chromium installed, use your local editor URL and test directory.
 Change two populated text fields, save once and follow the terminal prompts.
 

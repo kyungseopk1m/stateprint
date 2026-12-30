@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { ConcurrentEditError } from '../../dist/concurrent.js';
-import { capture, leftover, replay } from '../../dist/record.js';
+import { capture, leftover, replay, SaveRejected } from '../../dist/record.js';
 
 async function editor(
   t,
@@ -660,6 +660,36 @@ test('stops on a write from the last editor even when stored values match', asyn
   assert.equal(writes(), 2);
   assert.equal(context.pages().length, 0);
 });
+
+for (const side of ['first', 'second']) {
+  test('requires a stable unchanged pair and an explicit rejection: ' + side, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = (page) => page.route(url, async (route) => {
+      if (route.request().method() === 'POST' && writes() === 2)
+        return route.fulfill({ status: 200, contentType: 'text/html', body: '<div role="alert">Stale</div>' });
+      await route.continue();
+    });
+    const { recording } = await capture(context, url, edit, open, read);
+    const scenario = 'stale:' + side;
+    const seen = [];
+    const isRejected = async (response) => {
+      seen.push(response.status());
+      return (await response.text()) === '<div role="alert">Stale</div>';
+    };
+    await assert.rejects(replay(context, recording, scenario, open, undefined, undefined, { isRejected }),
+      /read helper/);
+    await assert.rejects(replay(context, recording, scenario, open, read, undefined, { isRejected }), (e) => {
+      assert.ok(e instanceof SaveRejected);
+      assert.equal(e.code, 'SECOND_SAVE_MISMATCH');
+      assert.equal(e.scenario, scenario);
+      assert.deepEqual(e.mismatch.observed, side === 'first'
+        ? ['original', 'demonstrated'] : ['demonstrated', 'original']);
+      return true;
+    });
+    assert.deepEqual(seen, [200]);
+    assert.equal(writes(), 2);
+  });
+}
 
 test('reports the form POST status when the redirect leads to a different value', async (t) => {
   const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded', {

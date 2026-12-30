@@ -69,3 +69,7 @@ reviewed(responses, 0);
 leftover(context, recording, undefined, textProfile.read, {
   backgroundForm: { path: '/locks', fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ } },
 });
+
+replay(context, recording, 'stale:second', undefined, textProfile.read, undefined, {
+  isRejected: async response => (await response.json()).code === 'stale_edit',
+});

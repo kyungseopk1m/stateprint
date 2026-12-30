@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import type { BrowserContext, Page, Request } from 'playwright';
+import type { BrowserContext, Page, Request, Response } from 'playwright';
 import {
   multipartFields,
   validBatch,
@@ -11,11 +11,12 @@ import {
 } from './record-batch.js';
 import { backgroundRule, type BackgroundForm } from './record-background.js';
 import { wait } from './check.js';
-import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
+import { SaveMismatch, SaveRejected, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
 import { editCases, concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 
+export { SaveRejected };
 export { matchesWritePlan, reviewWrites } from './record-draft.js';
 
 type Field = { css: string; before: string; after: string };
@@ -1072,8 +1073,12 @@ export async function replay(
   open?: Opener,
   reader?: Reader,
   expectedStart?: RecordedPair,
-  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite }: SaveHooks = {},
+  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite, isRejected }: SaveHooks & {
+    isRejected?: (response: Response) => boolean | Promise<boolean>;
+  } = {},
 ) {
+  if (isRejected !== undefined && (typeof isRejected !== 'function' || !reader))
+    throw new RecordingError('Use isRejected with a read helper.');
   if (r.beforeSave && typeof beforeSave !== 'function')
     throw new RecordingError('A beforeSave helper is required.');
   const background = backgroundRule(backgroundForm, localUrl(r.url).origin);
@@ -1114,6 +1119,7 @@ export async function replay(
   const precededBy = new WeakMap<Request, Request>();
   let retriedAfter: 409 | 412 | undefined;
   let saveStatus: number | undefined;
+  let rejectionReported = false;
   let observed: ObservedPair | undefined;
   let blocked = false;
   function checkWrites() {
@@ -1284,6 +1290,14 @@ export async function replay(
     }
     checkWrites();
     if (isConflict(status)) throw new WriteConflict(status, phase);
+    if (!batch && isRejected && status === 200 && phase === 'second-save' && scenario.startsWith('stale:')) {
+      const response = await responseFor(write);
+      if (response) {
+        const check = Promise.resolve().then(() => isRejected(response));
+        rejectionReported = await withinLimit(check).catch(() => false) === true;
+      }
+      checkWrites();
+    }
     if (phase !== 'reset') saveStatus = status;
   }
   const p = await load();
@@ -1351,6 +1365,19 @@ export async function replay(
           ? current.a === a.after && current.b === b.before
           : current.a === a.before && current.b === b.after;
         if (!overwritten) throw new RecordingError('The result changed after closing the editors.');
+      }
+      if (
+        rejectionReported && error.code === 'SECOND_SAVE_MISMATCH' &&
+        error.phase === 'persisted' && error.confirmed && !closeFailed
+      ) {
+        const unchanged: RecordedPair = scenario === 'stale:first'
+          ? ['original', 'demonstrated']
+          : ['demonstrated', 'original'];
+        if (isDeepStrictEqual(observed, unchanged)) {
+          const checked = await read(true).catch(() => null);
+          if (checked && isDeepStrictEqual(observed, unchanged)) throw new SaveRejected(error, unchanged);
+          throw new SaveMismatch(error, 200, unchanged);
+        }
       }
       const serialLoss =
         error.code === 'OVERWRITTEN' && error.confirmed && scenario.startsWith('serial:');

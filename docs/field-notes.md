@@ -101,8 +101,39 @@ album, so inspect the parent too when resetting the fixture.
 ## Preserved edits and rejected saves
 
 Airflow sent PATCH requests with a field mask. Its stale saves preserved
-both fields. NetBox returned HTTP 200 with a conflict warning and kept
-only the first edit. Stateprint returned `SECOND_SAVE_MISMATCH`, an
-inconclusive result. The CLI stopped there, so we used the replay API to
-check the reverse order separately. Neither application produced a
-regression file.
+both fields. We also tried a deliberately incorrect rejection signal
+that always returned true. Stateprint still reported preservation for
+Airflow and reproduced the WordPress body overwrite with a single POST.
+
+### NetBox
+
+NetBox 4.7.8 returned HTTP 200 with a conflict warning when a stale
+manufacturer form submitted the second edit. PostgreSQL kept the first
+change in both orders. The default result is `inconclusive` with
+`SECOND_SAVE_MISMATCH`. That alone can't explain why the edit didn't stick.
+
+We added a [rejection check](record.md#identify-a-rejected-save-with-http-200)
+to the driver alongside a read-only query for the manufacturer's name and
+description. Here `url` is the exact edit URL of the disposable record.
+The selector and English text are specific to this version and locale.
+
+```js
+export async function isRejected(response) {
+  if (response.url() !== url || response.request().method() !== 'POST') return false;
+  return response.frame().evaluate(html => {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const alerts = doc.querySelectorAll(
+      '#django-messages [role=alert]:has(.toast-header.text-bg-danger) .toast-body',
+    );
+    const warning = 'This object has been modified since the form was rendered. ' +
+      "Please consult the object's change log for details.";
+    return [...alerts].some(el => el.textContent.trim() === warning);
+  }, await response.text());
+}
+```
+
+Parsing the write response scopes the check to the alert in that submission.
+The CLI reported `rejected` and stopped with exit 2. We used the replay API
+on a fresh fixture for the reverse order and caught `SaveRejected`.
+With the helper removed or returning false, the CLI stayed inconclusive.
+Neither order generated an overwrite test.
