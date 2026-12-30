@@ -229,7 +229,8 @@ The browser reads are evidence of visible state, not an independent database
 check. Background sync, caching or a different record at the same URL can
 invalidate the comparison.
 
-- Exit 0 means both orders preserved both edits.
+- Exit 0 means both orders preserved both edits. In [draft mode](#draft-a-verification-helper)
+  it means only that the helper was written. No edit orders ran.
 - Exit 3 means a stale save reverted the first change after its control
   passed. If the final values after the second save differ from the expected
   pair, the recorder waits 250 ms and reopens the editor to confirm the mismatch.
@@ -245,6 +246,8 @@ invalidate the comparison.
 - Exit 130 means you interrupted the run. The status is `interrupted`.
 - Exit 1 indicates a CLI error. If writing the spec fails after a confirmed
   overwrite, JSON can still report `possible-overwrite` with `written: false`.
+  A draft file creation failure after the demonstration reports
+  `status: "inconclusive"`, `stage: "draft"` and `written: false`.
 
 On `main` (unreleased), the recorder closes both editing tabs and checks
 the result again in a fresh tab, including the read helper if supplied.
@@ -545,6 +548,69 @@ a late request doesn't escape observation.
 
 By default the match only describes the submitted data. The recorder stops without
 replaying either request or writing a regression.
+
+### Draft a verification helper
+
+On `main` (unreleased), start with a driver that exports `edit` and
+[`read`](#cross-check-a-saved-record), without `verifyWrites`. Use the same
+disposable fixture you plan to replay. For a manual demonstration, use
+`--helpers` with `read` instead of `--driver`.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --driver edit.mjs --draft-writes checks.mjs
+```
+
+This performs **one real save** and checks the resulting values against a
+fresh editor and storage. It leaves the changes in place. It never replays
+a scenario or writes a regression. Choose a new `.mjs` file and omit
+`--write`. On success, `--json` reports `status: "drafted"` and
+`reviewRequired: true`. A single write, an ambiguous group or an
+unconfirmed save leaves no draft.
+
+Open the file and compare each step with the requests you saw. The plan
+pins the primary index, request order, method, status, origin, path,
+query, request and response media types, resource type and companion
+bodies. Signatures are hashes. They can change across sessions and are
+sensitive. The primary body can change between edits. Check the target
+ID yourself. A signature cannot tell whether the initial save was correct.
+
+For JSON responses the draft also checks observed top-level `ok`,
+`success`, `value`, `result` and `status` fields. Only `true`, `"ok"` and
+`"success"` are accepted for those fields. A nonempty `error`, `errors`,
+`failed` or `failure` indicator stops drafting. Empty arrays and objects
+are allowed. An empty `signals` list means there is no inferred
+application-level success check. Inspect custom error fields, nested
+data and non-JSON responses yourself.
+
+The JSON check expects an object and skips HTTP 204. It stops if the
+declared body exceeds 262144 bytes or the decoded text exceeds 262144
+characters. A form navigation can discard a previous JSON response
+before Playwright reads it. In that case check the reported write number
+and provide a manual helper that verifies the effect in storage.
+
+The generated function returns `false` until you replace its **last**
+return with an independent check. For a profile save that also writes
+preferences, you might import your own `readPreferences` and finish with
+the following lines.
+
+```js
+const profile = responses[primary].request().postDataJSON();
+return profile.id === 42 && (await readPreferences(42)).theme === 'dark';
+```
+
+Re-export the reviewed helper in `edit.mjs`.
+
+```js
+export { verifyWrites } from './checks.mjs';
+```
+
+Reset the entire fixture, including generated fields, and run the ordinary comparison. Keep both modules
+with any regression. Even an unedited helper runs after the demonstration
+has already sent its requests.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --driver edit.mjs --write tests/lost.spec.ts
+```
 
 ### Verify a group of writes
 

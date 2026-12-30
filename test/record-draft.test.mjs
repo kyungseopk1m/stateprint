@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { draftWrites, observeWrites } from '../dist/record-draft.js';
+import { matchesWritePlan } from 'stateprint/record';
+
+function response(body, {
+  data = 'setting=private', url = 'http://localhost/preferences?key=private',
+  type = 'application/json', status = 200, method = 'POST',
+} = {}) {
+  return {
+    status: () => status,
+    url: () => url,
+    headers: () => ({ 'content-type': type }),
+    text: async () => JSON.stringify(body),
+    request: () => ({
+      method: () => method,
+      resourceType: () => 'fetch',
+      url: () => url,
+      headers: () => ({ 'content-type': 'application/x-www-form-urlencoded' }),
+      postDataBuffer: () => Buffer.from(data),
+    }),
+  };
+}
+
+const companion = response({ value: true });
+const save = response({ result: 'success', message: 'private' }, { data: 'title=private' });
+
+test('pins the observed group while allowing edits in the primary body', async () => {
+  const source = draftWrites(await observeWrites([companion, save], 1));
+  assert.doesNotMatch(source, /private|localhost|setting|preferences|title/);
+  const plan = await observeWrites([companion, save], 1);
+  const matches = (responses, primary = 1) => matchesWritePlan(responses, primary, plan);
+  assert.equal(await matches([companion, response({ result: 'success' }, { data: 'title=other' })]), true);
+  assert.equal(await matches([companion, save], 0), false);
+  assert.equal(await matches([save, companion]), false);
+  assert.equal(await matches([save]), false);
+  assert.equal(await matches([companion, save, save]), false);
+  for (const change of [
+    { url: 'http://localhost/preferences?key=other' },
+    { url: 'http://localhost/other?key=private' },
+    { url: 'http://localhost:8080/preferences?key=private' },
+    { method: 'PUT' }, { status: 202 }, { data: 'setting=other' }, { type: 'text/plain' },
+  ]) assert.equal(await matches([response({ value: true }, change), save]), false);
+  for (const body of [{}, { value: false }, { value: true, error: 'failed' }, { ok: true }])
+    assert.equal(await matches([response(body), save]), false);
+});
+
+test('declines failed or ambiguous JSON without copying details into a draft', async () => {
+  for (const body of [
+    null, [], { status: 'denied' }, { result: 'error' }, { success: false },
+    { ok: false }, { failed: true }, { errors: ['private'] }, { value: 'private' },
+  ]) assert.match(await observeWrites([companion, response(body)], 1), /^Write 2:/);
+  const status = await observeWrites([response({ status: 'active' }), save], 1);
+  assert.match(status, /Write 1: .*"status"/);
+  assert.doesNotMatch(status, /active/);
+  assert.match(await observeWrites([save], 0), /primary/);
+  assert.match(await observeWrites([companion, save], 2), /primary/);
+});
+
+test('accepts empty error collections alongside an explicit success', async () => {
+  for (const errors of [[], {}])
+    assert.match(draftWrites(await observeWrites([response({ success: true, errors }), save], 1)), /success=true/);
+});
+
+test('explains unavailable or oversized JSON without printing the response', async () => {
+  for (const [text, reason] of [
+    [async () => { throw new Error('private'); }, /Could not read/],
+    [async () => 'private', /Could not read/],
+    [async () => 'private'.repeat(40000), /size limit/],
+  ]) {
+    const message = await observeWrites([{ ...companion, text }, save], 1);
+    assert.match(message, reason);
+    assert.doesNotMatch(message, /private/);
+  }
+});

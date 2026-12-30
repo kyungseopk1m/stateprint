@@ -1,0 +1,88 @@
+import { isDeepStrictEqual } from 'node:util';
+import { createHash } from 'node:crypto';
+import type { Response } from 'playwright';
+import { writeFingerprint } from './record-batch.js';
+
+const flags = ['ok', 'success', 'value', 'result', 'status'] as const;
+
+type Step = { method: string; status: number; signature: string; signals: string[] };
+type WritePlan = { primary: number; steps: Step[] };
+
+function hasError(value: unknown) {
+  if (value && typeof value === 'object') return Object.keys(value).length > 0;
+  return Boolean(value);
+}
+
+async function describe(response: Response, primary: boolean): Promise<Step | string> {
+  const request = response.request();
+  const type = response.headers()['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const signature = createHash('sha256')
+    .update(JSON.stringify([new URL(response.url()).origin, type, writeFingerprint(request, primary)]))
+    .digest('hex');
+  const signals: string[] = [];
+  if (response.status() !== 204 && (type === 'application/json' || type.endsWith('+json'))) {
+    const large = 'JSON response exceeds the size limit.';
+    if (Number(response.headers()['content-length']) > 262144) return large;
+    let body;
+    try {
+      const text = await response.text();
+      if (text.length > 262144) return large;
+      body = JSON.parse(text);
+    } catch {
+      return 'Could not read a JSON response. Check for navigation or invalid JSON.';
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return 'Expected a JSON object.';
+    if ([body.error, body.errors, body.failed, body.failure].some(hasError))
+      return 'Response contains an error indicator.';
+    for (const key of flags) {
+      const value = body[key];
+      if (value === undefined) continue;
+      if (value === true || value === 'success' || value === 'ok') signals.push(key + '=' + value);
+      else return `Unrecognized success indicator in "${key}". Check the application response.`;
+    }
+  }
+  return { method: request.method(), status: response.status(), signature, signals };
+}
+
+export async function observeWrites(responses: readonly Response[], primary: number) {
+  if (
+    responses.length < 2 || responses.length > 4 ||
+    !Number.isInteger(primary) || primary < 0 || primary >= responses.length
+  ) return 'Expected a primary request in a group of two to four writes.';
+  const steps: Step[] = [];
+  for (const [i, response] of responses.entries()) {
+    const step = await describe(response, i === primary);
+    if (typeof step === 'string') return `Write ${i + 1}: ${step}`;
+    steps.push(step);
+  }
+  return { primary, steps };
+}
+
+export async function matchesWritePlan(
+  responses: readonly Response[],
+  primary: number,
+  plan: WritePlan,
+) {
+  if (primary !== plan.primary || responses.length !== plan.steps.length) return false;
+  const actual = await observeWrites(responses, primary);
+  return isDeepStrictEqual(actual, plan);
+}
+
+export function draftWrites(plan: WritePlan) {
+  return `import { matchesWritePlan } from 'stateprint/record';
+
+const plan = {
+  primary: ${plan.primary},
+  steps: [
+${plan.steps.map((step) => '    ' + JSON.stringify(step) + ',').join('\n')}
+  ],
+};
+
+export async function verifyWrites(responses, primary) {
+  if (!(await matchesWritePlan(responses, primary, plan))) return false;
+  // Check the target record and side effects before approving the save.
+  return false;
+}
+`;
+}

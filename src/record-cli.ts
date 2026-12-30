@@ -2,10 +2,12 @@ import { createRequire } from 'node:module';
 import { resolve, relative, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { SaveMismatch } from './record-mismatch.js';
 import { settleDelay } from './record-timing.js';
+import { draftWrites, observeWrites } from './record-draft.js';
+import type { VerifyWrites } from './record-batch.js';
 import { writeSpec } from './spec-file.js';
 import {
   capture,
@@ -102,6 +104,7 @@ export async function record(args: string[]) {
       json: { type: 'boolean' },
       driver: { type: 'string' },
       helpers: { type: 'string' },
+      'draft-writes': { type: 'string' },
       'settle-ms': { type: 'string' },
       'storage-state': { type: 'string' },
       'block-service-workers': { type: 'boolean' },
@@ -111,7 +114,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration.\nUse disposable records only. Repeated saves change both fields. Generated tests contain the URL and field values.',
     );
     return;
   }
@@ -126,8 +129,13 @@ export async function record(args: string[]) {
   const url = localUrl(positionals[0]!).href;
   if (v.write !== undefined && (!v.write.endsWith('.spec.ts') || existsSync(v.write)))
     throw new Error('Choose a new .spec.ts path.');
-  if (v.write) {
-    const parent = dirname(resolve(v.write));
+  const draft = v['draft-writes'];
+  if (draft && v.write) throw new Error('Choose either --draft-writes or --write.');
+  if (draft && (!draft.endsWith('.mjs') || lstatSync(draft, { throwIfNoEntry: false })))
+    throw new Error('Choose a new .mjs path for --draft-writes.');
+  const output = draft ?? v.write;
+  if (output) {
+    const parent = dirname(resolve(output));
     if (!statSync(parent, { throwIfNoEntry: false })?.isDirectory())
       throw new Error('Choose an existing output directory.');
     accessSync(parent, constants.W_OK);
@@ -150,6 +158,19 @@ export async function record(args: string[]) {
     throw new Error('Export beforeSave(page) as a function.');
   if (v.helpers && !driver.open && !driver.read && !driver.beforeSave)
     throw new Error('Export open(page), beforeSave(page) or read(request, url) for --helpers.');
+  if (draft && (!driver?.read || driver.verifyWrites))
+    throw new Error('Use --draft-writes with a read helper and no existing verifyWrites.');
+  let source: string | undefined;
+  let draftFailure: string | undefined;
+  const collect: VerifyWrites = async (responses, primary) => {
+    const plan = await observeWrites(responses, primary);
+    if (typeof plan === 'string') {
+      draftFailure = plan;
+      return false;
+    }
+    source = draftWrites(plan);
+    return true;
+  };
   const interrupt = new AbortController();
   const { signal } = interrupt;
   // Closing the context stops further saves. A second Ctrl+C exits at once.
@@ -243,10 +264,31 @@ export async function record(args: string[]) {
         }),
       driver?.open,
       driver?.read,
-      driver,
+      draft ? { verifyWrites: collect } : driver,
     );
     const { recording } = captured;
     if (delay !== undefined) recording.settleMs = delay;
+    if (draft) {
+      stage = 'verify';
+      left = await readLeft();
+      signal.throwIfAborted();
+      if (!left) throw new RecordingError(readFailure);
+      if (!source || !left.every((value) => value === 'demonstrated'))
+        throw new RecordingError('Could not confirm the demonstration. No draft written.');
+      stage = 'draft';
+      try {
+        writeSpec(draft, source);
+      } catch {
+        process.exitCode = 1;
+        return await finish('Could not create the draft after saving.', {
+          status: 'inconclusive', stage, written: false, reason: 'Could not create the draft after saving.',
+        });
+      }
+      return await finish(
+        'Drafted verifyWrites after one save. No scenarios ran. Review the draft and reset the record.',
+        { status: 'drafted', written: true, reviewRequired: true },
+      );
+    }
     if (!edit) {
       stage = 'confirm';
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
@@ -370,7 +412,7 @@ export async function record(args: string[]) {
       e instanceof ConcurrentEditError
         ? e.code
         : e instanceof RecordingError
-          ? e.message
+          ? draftFailure ?? e.message
           : 'Could not verify this step.';
     await finish(stage + ' ' + reason + slow, { status: 'inconclusive', stage, reason });
   } finally {

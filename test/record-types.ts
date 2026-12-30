@@ -1,7 +1,7 @@
 import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
 import { stateprint } from 'stateprint';
-import { capture, leftover, replay, WriteConflict } from 'stateprint/record';
+import { capture, leftover, matchesWritePlan, replay, WriteConflict } from 'stateprint/record';
 import Summary = require('stateprint/summary');
 
 declare const context: BrowserContext;
@@ -52,4 +52,13 @@ replay(context, recording, 'serial:first', undefined, undefined, ['original']);
 replay(context, recording, 'serial:first', undefined, () => ({}), undefined, {
   beforeSave: (page) => page.keyboard.press('Tab'),
   verifyWrites: (responses, primary) => responses.length === 2 && primary === 1 && responses.every(r => r.ok()),
+});
+
+declare const responses: readonly import('playwright').Response[];
+const checkedPlan: Promise<boolean> = matchesWritePlan(responses, 0, {
+  primary: 0,
+  steps: [
+    { method: 'POST', status: 200, signature: 'primary', signals: ['ok=true'] },
+    { method: 'POST', status: 204, signature: 'companion', signals: [] },
+  ],
 });

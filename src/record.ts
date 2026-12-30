@@ -14,6 +14,8 @@ import { loadStoredRecord } from './stored.js';
 import { editCases, concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 
+export { matchesWritePlan } from './record-draft.js';
+
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
 type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
@@ -109,11 +109,21 @@ test('runs the recorded preparation before replay and stops if it starts a write
   assert.equal(server.writes.length, 1);
 });
 
+function workspace(t) {
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const run = (...args) => new Promise((resolve) => {
+    execFile(process.execPath, args, { cwd, timeout: 90000 }, (error, stdout, stderr) => {
+      resolve({ code: error?.code ?? 0, stdout, stderr });
+    });
+  });
+  return { cwd, run };
+}
+
 test('uses the same save checks in the generated spec', async (t) => {
   const server = await startProfile('full');
   t.after(server.close);
-  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { cwd, run } = workspace(t);
   writeFileSync(join(cwd, 'driver.mjs'), `
     ${withPreferences}
     export const open = withPreferences();
@@ -126,11 +136,6 @@ test('uses the same save checks in the generated spec', async (t) => {
       await page.getByRole('button').click();
     }
   `);
-  const run = (...args) => new Promise((resolve) => {
-    execFile(process.execPath, args, { cwd, timeout: 90000 }, (error, stdout, stderr) => {
-      resolve({ code: error?.code ?? 0, stdout, stderr });
-    });
-  });
   const result = await run(resolve('dist/cli.js'), 'record', server.baseURL, '--run',
     '--driver', 'driver.mjs', '--write', 'lost.spec.ts', '--json');
   assert.equal(result.code, 3, result.stdout + result.stderr);
@@ -161,4 +166,95 @@ test('reports a missing companion after a primary write', async (t) => {
   const { recording } = await capture(context, url, edit, withPreferences('last'), read, hooks);
   await assert.rejects(replay(context, recording, 'serial:first', withPreferences('missing'), read,
     undefined, hooks), /Missing a recorded write/);
+});
+
+function draftDriver(mode = 'first') {
+  return `
+    ${withPreferences}
+    export const open = withPreferences('${mode}');
+    let reads = 0;
+    export async function read(api, url) {
+      if ('${mode}' === 'late' && ++reads === 4) return { name: 'changed', city: 'York' };
+      return (await api.get(url + 'profile')).json();
+    }
+    export async function edit(page) {
+      await page.getByLabel('Name').fill('Ada');
+      await page.getByLabel('City').fill('York');
+      await page.getByRole('button').click();
+      await page.getByText('Profile saved').waitFor();
+    }
+  `;
+}
+
+test('drafts a reviewable helper after one save and reuses it after a reset', async (t) => {
+  const { cwd, run } = workspace(t);
+  const server = await startProfile('full');
+  t.after(server.close);
+  const file = join(cwd, 'checks.mjs');
+  const driver = join(cwd, 'driver.mjs');
+  const args = [resolve('dist/cli.js'), 'record', server.baseURL, '--run', '--json', '--driver', 'driver.mjs'];
+  const draft = (...extra) => run(...args, '--draft-writes', 'checks.mjs', ...extra);
+  for (const source of [
+    'export function edit() {}',
+    draftDriver() + 'export async function verifyWrites() { return true; }',
+  ]) {
+    writeFileSync(driver, source);
+    const invalid = await draft();
+    assert.equal(invalid.code, 1);
+    assert.match(invalid.stderr, /read helper and no existing verifyWrites/);
+  }
+  assert.equal((await draft('--write', 'lost.spec.ts')).code, 1);
+  assert.equal(server.writes.length, 0);
+  writeFileSync(driver, draftDriver());
+  const result = await draft();
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.status, 'drafted');
+  assert.equal(report.reviewRequired, true);
+  assert.equal(report.writesPerSave, 2);
+  assert.deepEqual(report.left, ['demonstrated', 'demonstrated']);
+  assert.equal(server.writes.length, 1);
+  const source = readFileSync(file, 'utf8');
+  assert.match(source, /ok=true/);
+  assert.doesNotMatch(source + result.stdout, /private|query|theme|dark|preferences|127\.0|York|Ada/);
+  assert.equal((await draft()).code, 1);
+  assert.equal(readFileSync(file, 'utf8'), source);
+  assert.equal(server.writes.length, 1);
+  const reset = async () => {
+    await fetch(server.baseURL + '/profile', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Lee', city: 'London' }),
+    });
+  };
+  await reset();
+  writeFileSync(driver, draftDriver() + "export { verifyWrites } from './checks.mjs';");
+  const unreviewed = await run(...args);
+  assert.equal(unreviewed.code, 2);
+  assert.equal(JSON.parse(unreviewed.stdout).stage, 'record');
+  assert.equal(server.writes.length, 3);
+  await reset();
+  writeFileSync(file, source.replace('  return false;\n}', "  return responses[0].status() === 200;\n}"));
+  const checked = await run(...args, '--write', 'lost.spec.ts');
+  assert.equal(checked.code, 3, checked.stderr + checked.stdout);
+  const replayed = await run(resolve('node_modules/playwright/cli.js'), 'test',
+    'lost.spec.ts', '--workers=1', '--reporter=json');
+  const reportSpec = JSON.parse(replayed.stdout);
+  assert.equal(reportSpec.stats.unexpected, 2);
+  for (const entry of reportSpec.suites[0].specs)
+    assert.match(entry.tests[0].results[0].error.message, /OVERWRITTEN/);
+});
+
+test('does not draft a helper for incomplete or failed saves', async (t) => {
+  const { cwd, run } = workspace(t);
+  for (const mode of ['missing', 'denied', 'duplicate', 'rejected', 'late']) {
+    const server = await startProfile('full');
+    t.after(server.close);
+    writeFileSync(join(cwd, 'driver.mjs'), draftDriver(mode));
+    const result = await run(resolve('dist/cli.js'), 'record', server.baseURL,
+      '--run', '--driver', 'driver.mjs', '--draft-writes', 'checks.mjs', '--json');
+    assert.equal(result.code, 2, result.stdout + result.stderr);
+    assert.equal(JSON.parse(result.stdout).stage, mode === 'late' ? 'verify' : 'record');
+    assert.equal(existsSync(join(cwd, 'checks.mjs')), false);
+    assert.equal(server.writes.length, 1);
+  }
 });

@@ -232,3 +232,48 @@ export async function open(page) {
     },
   );
 }
+
+test('drafts a helper interactively without asking to replay the save', async (t) => {
+  const server = await startProfile('full');
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => {
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  writeFileSync(join(cwd, 'person.mjs'), person);
+  writeFileSync(join(cwd, 'helpers.mjs'), `
+    export async function read(api, url) { return api.get(url + 'profile'); }
+    export async function open(page) {
+      await page.route('**/preferences*', (route) =>
+        route.fulfill({ json: { success: true, errors: [] } }));
+      await page.locator('button').evaluate(button => {
+        const save = button.onclick;
+        button.onclick = async () => {
+          await fetch('/preferences', { method: 'POST', body: new URLSearchParams({ theme: 'dark' }) });
+          await save();
+        };
+      });
+    }
+  `);
+  const child = fork(resolve('dist/cli.js'), [
+    'record', server.baseURL, '--run', '--helpers', 'helpers.mjs', '--draft-writes', 'checks.mjs', '--json',
+  ], { cwd, silent: true, timeout: 30000, execArgv: ['--import', './person.mjs'] });
+  let stdout = '';
+  let stderr = '';
+  let sent = false;
+  child.stdout.on('data', chunk => (stdout += chunk));
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+    if (!sent && stderr.includes('Press Enter')) {
+      sent = true;
+      child.send('edit');
+    }
+  });
+  child.on('message', () => child.stdin.write('\n'));
+  const code = await new Promise(done => child.on('close', done));
+  assert.equal(code, 0, stderr + stdout);
+  assert.doesNotMatch(stderr, /Continue/);
+  assert.equal(JSON.parse(stdout).status, 'drafted');
+  assert.equal(server.writes.length, 1);
+  assert.match(readFileSync(join(cwd, 'checks.mjs'), 'utf8'), /success=true/);
+});
