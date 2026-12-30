@@ -22,8 +22,8 @@ The recorder, reporter, `explore` and `concurrentEdit` require Stateprint 0.4.0 
 
 ## Try a lost update locally
 
-The demo requires the unreleased build on `main`. With that build, Playwright
-and Chromium installed, run this command in your test project.
+The demo requires the unreleased build on `main`. Install Playwright 1.38
+or later and Chromium in your test project. With that build installed, run
 
 ```sh
 npx stateprint demo

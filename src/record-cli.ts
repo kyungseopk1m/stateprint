@@ -83,6 +83,15 @@ fields between these values. It does not restore the original values.
 Continue? [y/N] `;
 }
 
+export function hasRunner(local: NodeJS.Require) {
+  try {
+    local.resolve('playwright/test');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function record(args: string[]) {
   const { values: v, positionals } = parseArgs({
     args,
@@ -123,6 +132,8 @@ export async function record(args: string[]) {
   }
   const local = createRequire(resolve('package.json'));
   const { chromium } = local('playwright') as typeof import('playwright');
+  if (v.write && !hasRunner(local))
+    throw new Error('Writing a regression requires playwright/test. Install Playwright 1.38 or later.');
   const file = v.driver ?? v.helpers;
   const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
   const edit = v.driver ? driver.edit : undefined;
@@ -170,7 +181,10 @@ export async function record(args: string[]) {
         driver?.read,
       );
     } catch (error) {
-      if (error instanceof RecordingError && error.message === 'Unexpected write from a verification tab.')
+      if (error instanceof RecordingError && (
+        error.message === 'Unexpected write from a verification tab.' ||
+        error.message === 'The record changed while closing the verification tab.'
+      ))
         readFailure = error.message;
       return null;
     }

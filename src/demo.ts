@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { hasRunner } from './record-cli.js';
 import type { JSONReport } from 'playwright/types/testReporter';
 
 const driver = `export async function edit(page) {
@@ -119,6 +120,8 @@ export async function demo(args: string[]) {
   if (args.length) throw new Error(usage);
 
   const playwright = runner();
+  if (!hasRunner(createRequire(join(playwright, 'package.json'))))
+    throw new Error('The demo requires Playwright 1.38 or later.');
   const controller = new AbortController();
   const stop = (signal: NodeJS.Signals) => {
     if (controller.signal.aborted) return;

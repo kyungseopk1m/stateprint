@@ -41,3 +41,10 @@ stateprint.concurrentEdit({
 stateprint.concurrentEdit({ ...textForm, first: { ...textForm.first, save() {} } });
 // @ts-expect-error A text edit must have a shared save.
 stateprint.concurrentEdit({ ...textForm, save: undefined });
+
+const expectedStart: import('stateprint/record').RecordedPair = ['original', 'demonstrated'];
+replay(context, recording, 'serial:first', undefined, undefined, expectedStart);
+// @ts-expect-error An unknown value cannot be used as a safe starting point.
+replay(context, recording, 'serial:first', undefined, undefined, ['changed', 'original']);
+// @ts-expect-error Both recorded fields are required.
+replay(context, recording, 'serial:first', undefined, undefined, ['original']);

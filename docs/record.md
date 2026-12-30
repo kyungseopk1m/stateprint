@@ -6,8 +6,10 @@ webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
 [Install Stateprint 0.4.0 or later](../README.md#installation) in your test project.
-On `main` (unreleased), replay requires a Playwright version with
-`locator.and()`. The CLI loads `playwright` and the
+On `main` (unreleased), recording and replay require Playwright 1.34 or later.
+Stateprint checks for `locator.and()` before navigating to the editor.
+The demo and `--write` require Playwright 1.38 or later for the test runner.
+The CLI loads `playwright` and the
 generated spec imports `playwright/test`. If your package manager only exposes
 `@playwright/test`, add `playwright` at the same version as your runner.
 For a new project, run `npm install -D playwright` and `npx playwright install chromium`.
@@ -39,6 +41,21 @@ Never record secrets or personal data. The optional new spec includes the URL,
 write path, field names, selectors and **both old and new values** in plain
 text. Review it locally. The CLI does not copy browser state into the spec.
 
+## Upgrading from 0.4.0 to the next release
+
+The following changes are on `main` and have not shipped yet.
+
+- Re-record native form submissions to get the new destination checks.
+  Older specs still run but lack the `formPost` marker.
+- A change between scenarios stops the run before reset, even if both
+  values appeared in the demonstration. An invalid scenario never triggers a reset.
+- A failed final check returns exit 2 at `verify` without writing a spec.
+  An interrupt at the prompt or during verification returns exit 130.
+- Save failures can include [a field comparison](#when-a-save-returns-http-200-but-a-field-differs).
+  Use `status` and `stage` for automation. Diagnostic text can change.
+- `leftover()` can throw if a verification tab writes or its closing changes
+  what the read helper returns. The CLI reports `left: null` in that case.
+
 ## Try the demo
 
 On `main` (unreleased), you can try the recorder before connecting your own app.
@@ -66,6 +83,8 @@ Each tab then sends only the fields it changed. The same two tests run again.
 The command exits successfully only if it reproduces both overwrites and
 both tests pass after the change. It removes the temporary tests and stops
 the editor. It does not load your Playwright config or accept a URL.
+The demo uses a temporary project with a local Playwright installation.
+It does not inherit custom Node loaders or Playwright launch overrides.
 Use [record](#record-one-edit) with disposable data to test your own app.
 
 ## Edit by hand with existing helpers
@@ -226,7 +245,12 @@ with the outcome of the last scenario. A missing or contradictory final
 read returns exit 2 with `stage: "verify"`. In that case `results` includes
 the first three scenarios and omits the last one because its outcome is
 uncertain.
-Changes after the last read can still go unnoticed.
+With a read helper, replay compares fresh editor values with storage after
+closing the verification tab. At the end of each scenario, it waits 350 ms
+after closing the last verification tab before reading storage. The final
+check calls the helper before closing its tab and again 350 ms after closing it. This can catch a save on `pagehide` even if
+Playwright misses the request. Without a helper the last snapshot comes
+from the open page. Changes after the last read can still go unnoticed.
 
 Some editors handle a conflict by retrying the change themselves. Stateprint
 never sends a retry. With a [read helper](#cross-check-a-saved-record), it
@@ -376,6 +400,23 @@ before clicking. If the section's button appears only after editing,
 buttons in other sections do not affect that check. Keep the action in
 that section consistent across visits.
 
+For a POST navigation, demonstrate a native submit button with a stable
+form destination. The submit event must reach the window with the
+original submit button still attached and must not be cancelled. If the
+app removes that button, changes its type or cancels submission and
+calls `form.submit()` or `requestSubmit()`, use `concurrentEdit` with your
+own save helper.
+For new recordings of native form POSTs, replay checks the effective method,
+origin and path before clicking, including button overrides. It also checks
+for changes to the action during the click and at form submission.
+Native form POST destinations with a query are rejected because the
+query could identify a different record. The method, origin and path do
+not identify records selected by hidden fields, cookies or JavaScript.
+Stateprint does not compare hidden IDs. If they can change, verify the
+record ID in your own save helper before submitting. These checks cannot prevent JavaScript from sending a
+different request or bypassing the submit event. An unexpected request
+may already have reached the server when Stateprint reports it.
+
 If buttons share a name and neither an identifier nor a fieldset
 distinguishes them, the recorder stops. Give the intended button a
 stable, non-sensitive `data-testid` or a simple `id`.
@@ -407,10 +448,11 @@ conflict retry, additional same-origin writes on the demonstration tab or
 any replay tab stop the check.
 Monitoring starts after navigation and `open`. On `main` (unreleased) it
 also covers the fresh tabs that check the demonstration and the final
-state. These tabs close as soon as the read finishes, with no extra wait
-for delayed writes. A write observed in either tab stops the comparison.
+state. These tabs close as soon as the read finishes. With a read helper,
+the final storage check follows 350 ms later. A write observed in either
+tab or a storage change across the final close stops the comparison.
 If the final read cannot be trusted, `left` is `null`. Calling `leftover`
-directly throws on an observed write. The check cannot prevent an outgoing
+directly throws in both cases. The check cannot prevent an outgoing
 request or see writes during setup or inside an API helper.
 
 Replay waits 350 ms after the response and watches open editors through the fresh

@@ -2,19 +2,20 @@ import type { BrowserContext, Page, Request } from 'playwright';
 import { wait } from './check.js';
 import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
-import { concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
+import { editCases, concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 
 const writeWindowMs = 350;
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
 type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' };
-type Click = SaveButton & { fields: Candidate[]; repeated: boolean };
+type Click = SaveButton & { submitPath?: string | undefined; fields: Candidate[]; repeated: boolean };
 type Recording = SaveButton & {
   fields: Field[];
   url: string;
   method: string;
   path: string;
+  formPost?: true;
   keys: string[];
   requiresReader?: boolean;
   matchedBy?: 'response' | 'form';
@@ -42,6 +43,8 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   try {
+    if (typeof page.locator('button').and !== 'function')
+      throw new RecordingError('Recording requires Playwright 1.34 or later (locator.and).');
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     if (new URL(page.url()).origin !== localUrl(url).origin) throw new Error('Unexpected origin.');
     await open?.(page);
@@ -104,10 +107,32 @@ function buttonInspector() {
       })
     );
   }
-  return { buttons, label, grouped };
+  function destination(el: Element) {
+    if (
+      !(el instanceof HTMLButtonElement || el instanceof HTMLInputElement) ||
+      !el.form ||
+      !['submit', 'image'].includes(el.type)
+    ) return;
+    const form = HTMLFormElement.prototype;
+    const method = el.hasAttribute('formmethod')
+      ? el.formMethod
+      : Reflect.get(form, 'method', el.form);
+    const action = el.hasAttribute('formaction')
+      ? el.formAction
+      : Reflect.get(form, 'action', el.form);
+    let url: URL;
+    try {
+      url = new URL(action);
+    } catch {
+      return;
+    }
+    if (method === 'post' && url.origin === location.origin && !url.search)
+      return url;
+  }
+  return { buttons, label, grouped, destination };
 }
 
-function listen({ buttons, label, grouped }: ReturnType<typeof buttonInspector>) {
+function listen({ buttons, label, grouped, destination }: ReturnType<typeof buttonInspector>) {
   const originals = new WeakMap<Element, string>();
   const edits = new Map<Element, Candidate>();
   let blocked = false;
@@ -235,8 +260,16 @@ function listen({ buttons, label, grouped }: ReturnType<typeof buttonInspector>)
             (!f.alternate || identifies(f.alternate.css, el)) &&
             (el as HTMLInputElement).value === f.after,
         );
-      const send = (window as unknown as { spRecord: (capture: Click) => void }).spRecord;
-      send({ ...buttonDetails(btn), fields: valid ? [...edits.values()] : [] });
+      const send = (window as unknown as { spRecord: (value: Click | 'submitted') => void }).spRecord;
+      window.addEventListener('submit', (event) => {
+        if (!event.defaultPrevented && event.submitter === btn && destination(btn))
+          send('submitted');
+      }, { once: true });
+      send({
+        ...buttonDetails(btn),
+        submitPath: destination(btn)?.pathname,
+        fields: valid ? [...edits.values()] : [],
+      });
     },
     true,
   );
@@ -385,15 +418,21 @@ function namedButtons(page: Page, { button, buttonScope, fields }: SaveButton & 
 
 async function saveButton(
   page: Page,
-  recording: SaveButton & { fields: Field[] },
+  recording: SaveButton & { fields: Field[]; formPost?: true; path?: string },
   expected?: string[],
 ) {
   const { button, buttonCss, buttonScope, fields } = recording;
+  const path = recording.formPost ? recording.path : undefined;
   const selectors = fields.map((f) => f.css);
   const named = namedButtons(page, recording);
   const marker = buttonCss === undefined ? undefined : page.locator(buttonCss);
   const match = marker ? named.and(marker) : named;
-  const mismatch = () => new RecordingError('The recorded Save button no longer matches the editor.');
+  const mismatch = () => {
+    const hint = path
+      ? ' Check the field values, submit button and form destination.'
+      : ' Check the field values and the button label and identifier.';
+    return new RecordingError('The recorded Save button no longer matches the editor.' + hint);
+  };
   function missing(error: unknown): never {
     if (page.isClosed()) throw error;
     throw mismatch();
@@ -408,8 +447,14 @@ async function saveButton(
   );
   if (!matched) throw mismatch();
   const guard = await target.evaluateHandle(
-    (el, { inspector, button, buttonCss, buttonScope, selectors, expected }) => {
+    (el, { inspector, button, buttonCss, buttonScope, selectors, expected, path }) => {
+      function destination() {
+        const url = inspector.destination(el);
+        return url?.pathname === path ? url?.href : undefined;
+      }
+      const action = path && destination();
       function valid() {
+        if (path && (!action || destination() !== action)) return false;
         if (inspector.label(el) !== button) return false;
         if (buttonCss) {
           const matches = document.querySelectorAll(buttonCss);
@@ -430,6 +475,16 @@ async function saveButton(
       if (!valid()) return;
       let clicked = false;
       if (expected) {
+        if (path && (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)) {
+          const guardSubmit = (event: SubmitEvent) => {
+            if (clicked && (event.submitter !== el || destination() !== action)) {
+              clicked = false;
+              event.preventDefault();
+            }
+          };
+          el.form?.addEventListener('submit', guardSubmit);
+          window.addEventListener('submit', guardSubmit);
+        }
         let pressed = false;
         window.addEventListener('mousedown', (event) => {
           if (event.isTrusted) pressed = event.composedPath().includes(el);
@@ -449,7 +504,7 @@ async function saveButton(
       }
       return () => clicked;
     },
-    { inspector, button, buttonCss, buttonScope, selectors, expected },
+    { inspector, button, buttonCss, buttonScope, selectors, expected, path },
   );
   if (!(await guard.evaluate((check) => !!check))) throw mismatch();
   return async () => {
@@ -626,8 +681,11 @@ export async function capture(
     );
   }
   try {
-    await page.exposeBinding('spRecord', ({ frame }, value: Click) => {
-      if (frame === page.mainFrame()) clicks.push(value);
+    let submitted = false;
+    await page.exposeBinding('spRecord', ({ frame }, value: Click | 'submitted') => {
+      if (frame !== page.mainFrame()) return;
+      if (value === 'submitted') submitted = true;
+      else clicks.push(value);
     });
     await page.evaluate(listen, await page.evaluateHandle(buttonInspector));
     page.on('framenavigated', (frame) => {
@@ -694,6 +752,13 @@ export async function capture(
       }
       if (matches) await saveButton(fresh, click);
     });
+    if (req.isNavigationRequest()) {
+      const target = new URL(req.url());
+      if (!submitted || target.search || click.submitPath !== target.pathname)
+        throw new RecordingError(
+          'The recorded Save button needs a stable native form POST destination without a query.',
+        );
+    }
     if (reader) {
       const after = await snapshot(context, url, reader);
       verify(after(keys, source === 'form'), values);
@@ -712,6 +777,7 @@ export async function capture(
         ...(reader && source !== 'json' && { matchedBy: source }),
         url,
         method: req.method(),
+        ...(req.isNavigationRequest() && { formPost: true as const }),
         path: new URL(req.url()).pathname,
       },
     };
@@ -742,6 +808,13 @@ export async function leftover(
     for (const field of r.fields) inputs.push(await input(page, field));
     return inputs;
   });
+  if (reader) {
+    await wait(writeWindowMs);
+    const stored = await snapshot(context, r.url, reader);
+    const current = stored(r.keys, r.matchedBy === 'form');
+    if (current.some((value, i) => value !== values[i]))
+      throw new RecordingError('The record changed while closing the verification tab.');
+  }
   return r.fields.map((field, i) => recordedState(field, values[i]));
 }
 
@@ -775,9 +848,21 @@ export async function replay(
 ) {
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
+  if (!editCases.includes(scenario))
+    throw new TypeError('Choose a scenario from stateprint.editCases.');
+  if (expectedStart !== undefined && (
+    !Array.isArray(expectedStart) || expectedStart.length !== 2 ||
+    !Array.from(expectedStart).every((value) => value === 'original' || value === 'demonstrated')
+  )) throw new TypeError('Expected two recorded starting values.');
   const origin = localUrl(r.url).origin;
+  if (
+    !['POST', 'PUT', 'PATCH'].includes(r.method) ||
+    (r.formPost !== undefined && (r.formPost !== true || r.method !== 'POST')) ||
+    typeof r.path !== 'string' || !r.path.startsWith('/') || /[?#]/.test(r.path)
+  ) throw new RecordingError('Invalid recorded write destination.');
   const [a, b] = r.fields;
-  if (!a || !b || r.keys?.length !== 2) throw new RecordingError('Expected two fields.');
+  if (!a || !b || r.fields.length !== 2 || r.keys?.length !== 2)
+    throw new RecordingError('Expected two fields.');
   const pending = new Set<Request>();
   const precededBy = new WeakMap<Request, Request>();
   let retriedAfter: 409 | 412 | undefined;
@@ -803,27 +888,26 @@ export async function replay(
     a: await input(p, a),
     b: await input(p, b),
   });
-  async function checked(p: Page) {
-    const state = await inspect(p);
+  async function verifyState(state: { a: string; b: string }) {
     if (reader) {
       const stored = await snapshot(context, r.url, reader);
       verify(stored(r.keys, r.matchedBy === 'form'), [state.a, state.b]);
     }
     return state;
   }
-  const read = async () => {
+  const read = async (final = false) => {
     checkWrites();
     const p = await load();
-    try {
-      const state = await checked(p);
-      if (retriedAfter && (state.a !== a.before || state.b !== b.before))
-        throw new RecordingError('Could not confirm both changes after a conflict retry.');
-      observed = [recordedState(a, state.a), recordedState(b, state.b)];
-      return state;
-    } finally {
+    const state = await inspect(p).finally(async () => {
       await p.close();
       checkWrites();
-    }
+    });
+    if (reader && final) await wait(writeWindowMs);
+    await verifyState(state);
+    if (retriedAfter && (state.a !== a.before || state.b !== b.before))
+      throw new RecordingError('Could not confirm both changes after a conflict retry.');
+    observed = [recordedState(a, state.a), recordedState(b, state.b)];
+    return state;
   };
   async function save(
     p: Page,
@@ -881,7 +965,7 @@ export async function replay(
   }
   const p = await load();
   try {
-    const state = await checked(p);
+    const state = await verifyState(await inspect(p));
     const first = recordedState(a, state.a);
     const second = recordedState(b, state.b);
     if (first === 'changed' || second === 'changed')
@@ -937,7 +1021,7 @@ export async function replay(
         throw new RecordingError('The result changed during confirmation.');
       if (error.code === 'OVERWRITTEN' && error.confirmed) {
         if (closeFailed) throw new RecordingError('Could not close both editors.');
-        const current = await read();
+        const current = await read(true);
         const overwritten = scenario.endsWith(':first')
           ? current.a === a.after && current.b === b.before
           : current.a === a.before && current.b === b.after;
@@ -954,7 +1038,7 @@ export async function replay(
       throw error;
     })
     .finally(checkWrites);
-  const current = await read();
+  const current = await read(true);
   if (current.a !== a.before || current.b !== b.before)
     throw new RecordingError('The result changed after closing the editors.');
   return { ...result, ...(retriedAfter && { retriedAfter }) };

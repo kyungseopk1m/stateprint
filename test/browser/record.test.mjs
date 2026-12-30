@@ -329,7 +329,8 @@ async function recordWith(t, mode, helpers, { plainJs = false, options = [], jso
   const args = ['--driver', filename, '--run', '--write', 'lost.spec.ts', ...options];
   if (json) args.push('--json');
   const r = await run(cwd, resolve('dist/cli.js'), 'record', server.baseURL, ...args);
-  assert.doesNotMatch(r.stdout + r.stderr, /Ada|York|Lee|London|private/);
+  assert.doesNotMatch(r.stdout, /Ada|York|Lee|London|private/);
+  assert.doesNotMatch(r.stderr.replaceAll(cwd, ''), /Ada|York|Lee|London|private/);
   return {
     cwd,
     server,
@@ -829,12 +830,14 @@ for (const source of ['editor', 'open', 'cookie'])
   );
 
 describe('checks the final read before writing a regression', { concurrency: 2 }, () => {
-  for (const mode of ['patch', 'full', 'failed read', 'interrupt', 'extra write']) {
+  for (const mode of ['patch', 'full', 'failed read', 'interrupt', 'extra write', 'close change']) {
     test(mode, async (t) => {
-      const reader = ['patch', 'failed read', 'extra write'].includes(mode)
+      const reader = ['patch', 'failed read', 'extra write', 'close change'].includes(mode)
         ? `export async function read(request, url) {
   const profile = await (await request.get(new URL('/profile', url).href)).json();
   if (closed !== 2) return profile;
+  if ('${mode}' === 'close change' && !last.isClosed()) return profile;
+  if ('${mode}' === 'close change') return { ...profile, city: 'Other' };
   if ('${mode}' === 'failed read') throw new Error('failed read');
   if ('${mode}' === 'extra write') {
     await last.evaluate(() => fetch('/private', { method: 'POST' }).then(r => r.status));
@@ -866,6 +869,8 @@ ${reader}`;
       assert.equal(result.stage, 'verify');
       if (reader) assert.equal(result.readSource, 'helper');
       if (mode === 'failed read') assert.equal(result.reason, 'Could not verify the final state.');
+      if (mode === 'close change')
+        assert.equal(result.reason, 'The record changed while closing the verification tab.');
       if (mode === 'extra write')
         assert.equal(result.reason, 'Unexpected write from a verification tab.');
       if (mode !== 'interrupt') {
@@ -1027,4 +1032,26 @@ export function edit() { throw Error('unexpected edit'); }`,
   assert.equal(result.code, 130, result.stderr);
   assert.match(result.stderr, /closed/);
   assert.deepEqual(JSON.parse(result.stdout), { status: 'interrupted', stage: 'setup', left: null });
+});
+
+test('requires the Playwright runner before a demo or recording with --write', async (t) => {
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const pkg = join(cwd, 'node_modules/playwright');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({
+    name: 'playwright',
+    exports: { '.': './index.js', './package.json': './package.json' },
+  }));
+  writeFileSync(join(pkg, 'index.js'), 'exports.chromium = {};');
+  const cli = resolve('dist/cli.js');
+  for (const args of [
+    ['demo'],
+    ['record', 'http://localhost/', '--run', '--driver', 'missing.mjs', '--write', 'lost.spec.ts'],
+  ]) {
+    const result = await run(cwd, cli, ...args);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Playwright 1\.38/);
+    assert.ok(!existsSync(join(cwd, 'lost.spec.ts')));
+  }
 });

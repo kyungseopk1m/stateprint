@@ -567,7 +567,7 @@ for (const change of ['action', 'value']) {
           } else button.form.reset();
         };
       }, change);
-    await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+    await assert.rejects(replay(context, recording, 'serial:first', open, read), /field values/);
     assert.equal(writes(), 1);
     assert.equal(read().title, 'Final');
   });
@@ -1072,5 +1072,150 @@ for (const mode of [
       await assert.rejects(result, mode === 'unconfirmed' ? /disagree/ : /Unexpected write/);
     }
     assert.equal(writes(), mode === 'third' ? 5 : 4);
+  });
+}
+
+for (const change of ['action', 'formaction', 'formmethod', 'click', 'submit']) {
+  test('blocks a changed submission before sending it: ' + change, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const { recording } = await capture(context, url, edit, undefined, read);
+    const open = (page) => page.locator('button').evaluate((button, change) => {
+      if (change === 'submit') button.form.onsubmit = (event) => {
+        event.stopPropagation();
+        button.form.action = '/other';
+      };
+      else if (change === 'click') button.onclick = () => { button.form.action = '/other'; };
+      else button.form.onchange = () => {
+        if (change === 'action') button.form.action = '/other';
+        else button.setAttribute(change, change === 'formmethod' ? 'get' : '/other');
+      };
+    }, change);
+    await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Save/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('rejects an unknown scenario before opening a reset editor', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  await replay(context, recording, 'serial:first', undefined, read);
+  await assert.rejects(replay(context, recording, 'stale:third', undefined, read), /scenario/);
+  await assert.rejects(
+    replay(context, recording, 'serial:first', undefined, read, ['original', 'original', 'original']),
+    /starting values/,
+  );
+  assert.equal(writes(), 3);
+});
+
+test('checks stored fields after closing the last verification tab', async (t) => {
+  const { context, url, edit, read } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = async (page) => {
+    page.once('close', () => {
+      setTimeout(() => { read().title = 'Other'; }, 75);
+    });
+  };
+  await assert.rejects(leftover(context, recording, open, read), /changed/);
+});
+
+test('checks locator support before navigation or demonstration', async () => {
+  let closed = false;
+  const context = { newPage: async () => ({
+    setDefaultTimeout() {},
+    locator: () => ({}),
+    goto: () => assert.fail('visited editor'),
+    close: () => { closed = true; },
+  }) };
+  await assert.rejects(capture(context, 'http://localhost/', assert.fail), /Playwright 1\.34/);
+  assert.equal(closed, true);
+});
+
+test('keeps native submission settings when form controls shadow them', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) => page.locator('form').evaluate((form) => {
+    form.insertAdjacentHTML('beforeend',
+      '<input type="hidden" name="action" value="edit"><input type="hidden" name="method" value="save">',
+    );
+  });
+  const { recording } = await capture(context, url, edit, open, read);
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+  assert.deepEqual(read(), { title: 'Draft', notes: 'One\r\nTwo' });
+});
+
+test('declines a scripted navigation without a native submitter after one save', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) => page.locator('button').evaluate((button) => {
+    button.type = 'button';
+    button.onclick = () => button.form.submit();
+  });
+  await assert.rejects(capture(context, url, edit, open, read), /native form POST/);
+  assert.equal(writes(), 1);
+});
+
+test('rejects an inconsistent POST recording before opening the editor', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  await assert.rejects(
+    replay(context, { ...recording, method: 'PATCH' }, 'serial:first', assert.fail, read),
+    /Invalid recorded write destination/,
+  );
+  assert.equal(writes(), 1);
+});
+
+for (const mode of ['query', 'no submitter']) {
+  test('declines an ambiguous POST navigation: ' + mode, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = (page) => page.locator('button').evaluate((button, mode) => {
+      if (mode === 'query') button.form.action = '/save?id=42';
+      else button.onclick = (event) => {
+        event.preventDefault();
+        button.form.requestSubmit();
+      };
+    }, mode);
+    await assert.rejects(capture(context, url, edit, open, read), /native form POST/);
+    assert.equal(writes(), 1);
+  });
+}
+
+test('does not replay a native POST when the new target has a query', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const mark = (page) => page.locator('button').evaluate((button) => { button.id = 'save'; });
+  const { recording } = await capture(context, url, edit, mark, read);
+  const open = async (page) => {
+    await mark(page);
+    await page.locator('form').evaluate((form) => { form.action = '/?id=43'; });
+  };
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /form destination/);
+  assert.equal(writes(), 1);
+});
+
+test('checks storage after the last replay tab closes', async (t) => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = async (page) => {
+    if (writes() === 3 && context.pages().length === 1)
+      page.once('close', () => {
+        setTimeout(() => { read().title = 'Other'; }, 75);
+      });
+  };
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /disagree/);
+  assert.equal(writes(), 3);
+});
+
+for (const method of ['submit', 'requestSubmit', 'requestSubmit with original button']) {
+  test('declines a cancelled submit followed by ' + method, async (t) => {
+    const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    const open = (page) => page.locator('form').evaluate((form, method) => {
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        form.onsubmit = null;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        if (method === 'requestSubmit with original button') form.requestSubmit(event.submitter);
+        else form[method]();
+      };
+    }, method);
+    await assert.rejects(capture(context, url, edit, open, read), /native form POST/);
+    assert.equal(writes(), 1);
   });
 }
