@@ -1,7 +1,10 @@
 import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
 import { stateprint } from 'stateprint';
-import { capture, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict } from 'stateprint/record';
+import {
+  capture, checkSave, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict,
+  type SaveDriver, type SaveReport,
+} from 'stateprint/record';
 import Summary = require('stateprint/summary');
 
 declare const context: BrowserContext;
@@ -73,3 +76,17 @@ leftover(context, recording, undefined, textProfile.read, {
 replay(context, recording, 'stale:second', undefined, textProfile.read, undefined, {
   isRejected: async response => (await response.json()).code === 'stale_edit',
 });
+
+const saveDriver: SaveDriver = {
+  edit: async page => page.getByRole('button').click(),
+  read: request => request.get('/record'),
+  saveCheck: {
+    id: 1,
+    effects: { details: { title: 'Next' }, move: { parent: 2 } },
+    identify: request => request.url().endsWith('/move') ? 'move' : 'details',
+  },
+};
+// @ts-expect-error Effects must use scalar values.
+saveDriver.saveCheck.effects = { invalid: { tags: ['tag'] } };
+const saveReport: Promise<SaveReport> = checkSave(context, 'http://localhost/', saveDriver);
+void saveReport;

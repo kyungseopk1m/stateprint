@@ -11,7 +11,7 @@ and after one action in your Playwright test.
 In a local WordPress test, saving the title from an older tab reverted
 the body. Saving in the opposite order kept both edits. Stateprint
 generated one regression for the failing order.
-[See the requests, database checks and examples from four editors](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md)
+[See the requests, database checks and examples from real editors](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md)
 using the unreleased recorder on `main`.
 
 ## Installation
@@ -40,6 +40,21 @@ The demo checks the stored profile through an API and generates two Playwright t
 It runs them again after the editor switches to sending only changed fields.
 The app uses synthetic data and removes the temporary tests when it finishes.
 [Setup and expected output](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#try-the-demo)
+
+## Check a compound save (experimental)
+
+When a single click renames an album and moves it, one change can stick
+while the other fails. On `main` (unreleased), [check both changes in
+storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#check-a-compound-save-once)
+with a driver that identifies the record, requests and expected fields.
+
+```sh
+npx stateprint record http://localhost:3000/albums/3 --run --driver album.mjs --check-save --json
+```
+
+The command edits a disposable local record once. It reports which
+changes persisted, even if both requests returned HTTP 200.
+[See examples from Piwigo, Matomo and WordPress](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md#one-click-two-requests).
 
 ## Record a local edit (experimental)
 

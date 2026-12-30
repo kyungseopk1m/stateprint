@@ -1,8 +1,10 @@
-# When save order matters
+# Field notes from local editors
 
 These local runs used the unreleased [recorder](record.md) on `main`.
 They describe specific fixtures and editor settings. They do not establish
 a bug in every installation of an application.
+
+## When save order matters
 
 We edited two fields on a disposable record. In a serial run the second
 editor opened **after** the first save. In a stale run both editors opened
@@ -94,9 +96,9 @@ album's stored fields. One demonstration and a resume produced two
 regressions. For this single request, you can also go straight to
 `--write lost.spec.ts` without a draft.
 
-Changing the parent as well introduced a separate move request. Recording
-stopped without a regression. The demonstration had already changed the
-album, so inspect the parent too when resetting the fixture.
+Changing the parent adds a move request. After the move, saving again
+can omit that request. Use the [one-shot check](#one-click-two-requests)
+for this case. Reset the parent as well as the two text fields.
 
 ## Preserved edits and rejected saves
 
@@ -137,3 +139,50 @@ The CLI reported `rejected` and stopped with exit 2. We used the replay API
 on a fresh fixture for the reverse order and caught `SaveRejected`.
 With the helper removed or returning false, the CLI stayed inconclusive.
 Neither order generated an overwrite test.
+
+## One click, two requests
+
+We ran [`--check-save`](record.md#check-a-compound-save-once) against
+three disposable installations. For each editor we compared a normal
+save with an edit that only partly persisted. We repeated the actions
+in plain Playwright, reopened the editor and checked the database.
+We used the original application responses in these six cases. These
+checks cover a single click, separately from the two-tab table above.
+
+| Editor | Stored change | Change that did not persist | HTTP responses |
+| --- | --- | --- | --- |
+| Piwigo 16.5.0 | Album name and description | Move to a deleted parent | 200, 403 |
+| Matomo 6.0.1 | Site-specific privacy settings | Site name and description | 200, 200 |
+| WordPress 7.2 | Post title and body | Custom field key and value | 200, 302 |
+
+All three normal controls reported `saved`. The other three reported
+`partial-save`. These outcomes describe the stored fields. An application
+may intentionally refuse one of the submitted changes.
+
+### Piwigo album properties
+
+We selected an empty destination album and deleted that destination from
+another browser context before clicking Save Settings. The editor displayed
+“Album updated” while the source album stayed at the root. The driver
+checked the same album ID and read its name, comment and parent from
+MariaDB. It mapped the two form submissions to `pwg.categories.setInfo`
+and `pwg.categories.move` using the query and the submitted `category_id`.
+It separately identified the parent picker's `pwg.categories.getAdminList`
+lookup. All three calls used POST to the same path. Matching only the
+path would confuse the lookup with the writes.
+
+### Matomo site settings
+
+We enabled site-specific privacy settings and submitted `0` as the
+site name along with a new description. The first request saved the
+privacy setting. The second returned a JSON error about the name with
+HTTP 200. A valid name saved both groups. We read the site fields and
+site-specific options together for the same site.
+
+### WordPress custom fields
+
+In the code editor we modified a published post and renamed a custom
+field from `edition` to `_edition` while changing its value. The post
+saved, but the protected key change and value did not persist. We
+checked the same post and metadata row after the multipart submission.
+Renaming the key to `editionnext` saved both groups.

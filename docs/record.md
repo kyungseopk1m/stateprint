@@ -1,7 +1,9 @@
 # Record one edit
 
 Use this experimental command with a **trusted local app and a disposable record**.
-One demonstration starts a series of real writes. It can overwrite data, run
+By default, one demonstration starts a series of real writes.
+To [check a compound save once](#check-a-compound-save-once), use
+`--check-save` with a driver. Both modes can overwrite data, run
 webhooks and leave the record changed even on failure. Disable external
 integrations, check that the app does not proxy to production, use synthetic data and reset the fixture afterwards.
 
@@ -44,7 +46,14 @@ text. Review it locally. The CLI does not copy browser state into the spec.
 
 ## Upgrading from 0.4.0 to the next release
 
-The following changes are on `main` and have not shipped yet.
+These changes on `main` are planned for 0.5.0.
+
+- Use [`--check-save`](#check-a-compound-save-once) to measure a single
+  compound action. Keep the `saveCheck` export in a dedicated driver.
+  The regular recorder refuses that export to avoid accidental replay.
+- If your driver exports [`isRejected`](#identify-a-rejected-save-with-http-200),
+  a refused stale save can now report `rejected` with exit 2. Without
+  this opt-in check the same mismatch stays inconclusive.
 
 - Re-record native form submissions to get the new destination checks.
   Specs from 0.4.0 lack the `formPost` marker and skip these checks.
@@ -221,6 +230,8 @@ states may be out of date. Interrupting the final read can leave `left` as
 `null`. Stateprint does not retry that read.
 
 ## Read the result
+
+For `--check-save`, see [the effect report](#read-the-effect-report) instead.
 
 Each scenario starts with the two demonstrated values. Stateprint resets
 them between cases and edits one field per tab back to its previous value.
@@ -591,6 +602,125 @@ If recording stops, check the record before trying again. An early write
 can come from autosave or a background task. If no HTTP write was observed,
 check whether the editor uses a different origin, sends a WebSocket
 message or saves after a delay.
+
+## Check a compound save once
+
+Use `--check-save` on the unreleased build when one edit changes multiple
+parts of a record through separate requests. For example, renaming an
+album and moving it can issue two POSTs. Replaying the edit may skip
+the move because the parent has already changed. This mode opens the
+editor once and calls `edit` once. It never resets, replays or writes a spec.
+
+If you only need to compare fields after an action, use
+[`stateprint.verify`](../README.md#check-a-save). Use this command when
+you also want to see which request went with each change.
+
+```sh
+npx stateprint record http://localhost:3000/albums/3 --run --driver album.mjs --check-save --json
+```
+
+Here is a driver for a local editor with two JSON endpoints. Adapt the
+selectors and routing to your app. The read endpoint must return the
+stored record, including its ID, without using the editor's local cache.
+
+```js
+// album.mjs
+export function read(request, url) {
+  return request.get(new URL('/api/albums/3', url).href);
+}
+
+export async function edit(page) {
+  await page.getByLabel('Name').fill('Trips');
+  await page.getByLabel('Description').fill('Spring');
+  await page.getByLabel('Parent').selectOption('7');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('status').waitFor();
+}
+
+export const saveCheck = {
+  id: 3,
+  effects: {
+    details: { name: 'Trips', description: 'Spring' },
+    move: { parent: 7 },
+  },
+  identify(request) {
+    if (request.method() !== 'POST') return;
+    const url = new URL(request.url());
+    if (url.search) return;
+    if (url.pathname === '/api/albums/3/details') return 'details';
+    if (url.pathname === '/api/albums/3/move') return 'move';
+  },
+};
+```
+
+An effect groups the fields one request should change. Supply two or
+more groups, each with at least one pending change. Field names must be
+unique across groups. Values are compared exactly, including types. Use
+strings, finite numbers, booleans or null. The top-level `id` returned by
+`read` must match the configured nonempty string or safe integer on every
+read. Project nested results to a flat row in the read helper.
+
+- `open(page)` is optional and runs before monitoring. Wait for setup to
+  finish there. Have `edit` wait for the entire attempt, including the error
+  path. If a helper throws, Stateprint cannot establish the result.
+- For each POST, PUT, PATCH or DELETE, return the matching effect name
+  from `identify`. Check the record ID in the path or body. Return `null`
+  only for a known unrelated operation such as a read-only lookup sent
+  as POST. Leave unknown requests unmatched. Use a dedicated context.
+  Only same-origin requests from the main frame are supported.
+- Keep replay-only hooks (`verifyWrites`, `beforeSave`, `backgroundForm`,
+  `isRejected`) out of this module. You can re-export the same `edit`,
+  `open` and `read` from another driver. Do not use `--write`, `--resume`
+  or either recording or draft output flag here.
+- The recorder compares two reads before editing, reads again after the
+  attempt and repeats the check after closing the page. It waits at
+  least 350 ms after editing, after collecting responses and after closing.
+  It allows at least 1.5 seconds for missing requests to appear. Increase
+  `--settle-ms` for delayed saves. No finite wait rules out a later change.
+
+### Read the effect report
+
+If the details were saved and the move was refused, the result can be:
+
+```json
+{
+  "status": "partial-save",
+  "effects": [
+    { "status": "saved", "httpStatus": 200, "fields": ["saved", "saved"] },
+    { "status": "not-saved", "httpStatus": 403, "fields": ["unchanged"] }
+  ]
+}
+```
+
+Effects and fields follow JavaScript object key order in the configuration,
+regardless of network order. Reports omit field values and response bodies.
+A request that failed without a response has a null HTTP status.
+If any expected request was never observed, Stateprint stops with
+`MISSING_WRITE` or `NO_MATCHING_WRITE` instead of inferring a failed save.
+HTTP success alone says nothing about which values persisted.
+
+| Status | Exit | Observed result |
+| --- | --- | --- |
+| `saved` | 0 | All pending changes reached their expected values. |
+| `partial-save` | 3 | Some changed as expected and others stayed at their starting values. |
+| `not-saved` | 3 | None of the pending changes persisted. |
+| `inconclusive` | 2 | The evidence was insufficient or inconsistent. Check storage before retrying. |
+
+An inconclusive report includes `reason` and `editStarted`. If
+`editStarted` is true, inspect the record before retrying, including
+after `EDIT_FAILED`. A false value means Stateprint did not call
+`edit`. It cannot undo changes made by your setup or read helper.
+
+A field already at its target is marked `already-matched` and contributes
+no evidence of a save. Unexpected values, an ID mismatch, duplicate or
+unknown writes, or a change with no corresponding request prevent a
+definitive result. Only the fields listed in the driver are checked.
+These results describe stored changes, not the reason a request failed.
+
+In a Playwright test, import `checkSave` from `stateprint/record` and
+call `await checkSave(context, url, driver, settleMs)` with the same driver
+module. Assert on the returned status. The optional fourth argument is in
+milliseconds. [See three examples with real editors](field-notes.md#one-click-two-requests).
 
 ## When one click sends multiple writes
 

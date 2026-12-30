@@ -14,6 +14,7 @@ import type { VerifyWrites } from './record-batch.js';
 import { writeSpec } from './spec-file.js';
 import {
   capture,
+  checkSave,
   leftover,
   replay,
   localUrl,
@@ -104,6 +105,7 @@ export async function record(args: string[]) {
     allowPositionals: true,
     options: {
       run: { type: 'boolean' },
+      'check-save': { type: 'boolean' },
       write: { type: 'string' },
       json: { type: 'boolean' },
       driver: { type: 'string' },
@@ -121,7 +123,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -129,6 +131,9 @@ export async function record(args: string[]) {
     throw new Error('Use record <loopback-url> --run with disposable data.');
   if (Object.values(v).some((value) => typeof value === 'string' && !value.trim()))
     throw new Error('Options require non-empty values.');
+  const check = v['check-save'];
+  if (check && (!v.driver || v.write || v.resume || v['draft-writes'] || v['save-recording'] || v['expect-status']))
+    throw new Error('Use --check-save with --driver and no recording or output options.');
   if (v.driver && v.helpers) throw new Error('Choose either --helpers or --driver.');
   if (!v.driver && !process.stdin.isTTY)
     throw new Error('Use a terminal for interactive recording or provide --driver for automation.');
@@ -161,6 +166,11 @@ export async function record(args: string[]) {
     throw new Error('Writing a regression requires playwright/test. Install Playwright 1.38 or later.');
   const file = v.driver ?? v.helpers;
   const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
+  if (check && (!driver?.saveCheck || typeof driver.read !== 'function'))
+    throw new Error('Export saveCheck and read for --check-save.');
+  if (check && ['beforeSave', 'verifyWrites', 'backgroundForm', 'isRejected'].some(key => key in driver))
+    throw new Error('Use only open, edit, read and saveCheck for --check-save.');
+  if (!check && driver?.saveCheck) throw new Error('Use --check-save with a saveCheck driver.');
   const edit = v.driver && !v.resume ? driver.edit : undefined;
   if (v.driver && !v.resume && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
   if (driver?.open != null && typeof driver.open !== 'function')
@@ -309,6 +319,28 @@ export async function record(args: string[]) {
   try {
     signal.throwIfAborted();
     context = await newContext();
+    if (check) {
+      stage = 'check-save';
+      const result = await checkSave(context, url, driver, delay);
+      signal.throwIfAborted();
+      process.exitCode = result.status === 'saved' ? 0 : result.status === 'inconclusive' ? 2 : 3;
+      if (v.json) return console.log(JSON.stringify(result));
+      if (result.status === 'inconclusive') {
+        console.log('Inconclusive: ' + result.reason);
+        if (result.reason === 'INVALID_SAVE_CHECK')
+          console.log('Provide a record ID, identify and at least two effects with distinct fields.');
+        console.log(result.editStarted
+          ? 'Changes may have been saved. Check storage before retrying.'
+          : 'The edit did not start.');
+        return;
+      }
+      console.log(result.status);
+      for (const [i, effect] of result.effects.entries()) {
+        const receipt = effect.httpStatus ? 'HTTP ' + effect.httpStatus : 'no response';
+        console.log('  Effect ' + (i + 1) + ' (' + receipt + '): ' + effect.fields.join(', '));
+      }
+      return;
+    }
     stage = 'record';
     captured = saved ? {
       recording: saved.recording,

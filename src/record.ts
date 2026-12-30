@@ -10,12 +10,14 @@ import {
   type WriteBatch,
 } from './record-batch.js';
 import { backgroundRule, type BackgroundForm } from './record-background.js';
+import { inspectSave, type SaveDriver, type SaveReport } from './record-save.js';
 import { wait } from './check.js';
 import { SaveMismatch, SaveRejected, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
 import { editCases, concurrentEdit, ConcurrentEditError, type EditCase } from './concurrent.js';
 import { settleDelay, withinLimit, writeWindowMs } from './record-timing.js';
 
+export type { SaveDriver, SaveReport } from './record-save.js';
 export { SaveRejected };
 export { matchesWritePlan, reviewWrites } from './record-draft.js';
 
@@ -86,6 +88,21 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   } catch (e) {
     await page.close();
     throw e;
+  }
+}
+
+export async function checkSave(
+  context: BrowserContext,
+  url: string,
+  driver: SaveDriver,
+  settleMs?: number,
+): Promise<SaveReport> {
+  const target = localUrl(url).href;
+  const delay = settleDelay(settleMs);
+  try {
+    return await inspectSave(context, target, driver, () => visit(context, target, driver.open), delay);
+  } catch {
+    return { status: 'inconclusive', reason: 'INVALID_SAVE_CHECK', editStarted: false };
   }
 }
 
