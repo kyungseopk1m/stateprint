@@ -6,9 +6,10 @@ import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises';
 import { SaveMismatch } from './record-mismatch.js';
 import { settleDelay } from './record-timing.js';
+import { backgroundRule } from './record-background.js';
 import { randomUUID } from 'node:crypto';
 import { encodeRecording, loadRecording } from './record-file.js';
-import { draftWrites, observeWrites, reviewed, reviewId } from './record-draft.js';
+import { draftWrites, observeWrites, reviewed, reviewId, statusDigest } from './record-draft.js';
 import type { VerifyWrites } from './record-batch.js';
 import { writeSpec } from './spec-file.js';
 import {
@@ -29,7 +30,8 @@ function regression(
   hasOpen: boolean,
   blockWorkers: boolean,
 ) {
-  const hooks = [recording.batch && 'verifyWrites', recording.beforeSave && 'beforeSave']
+  const hooks = [recording.batch && 'verifyWrites', recording.beforeSave && 'beforeSave',
+    recording.background && 'backgroundForm']
     .filter(Boolean).join(', ');
   const helpers = [hasOpen && 'open', recording.requiresReader && 'read', hooks]
     .filter(Boolean).join(', ');
@@ -108,6 +110,7 @@ export async function record(args: string[]) {
       helpers: { type: 'string' },
       'save-recording': { type: 'string' },
       resume: { type: 'string' },
+      'expect-status': { type: 'string' },
       'draft-writes': { type: 'string' },
       'settle-ms': { type: 'string' },
       'storage-state': { type: 'string' },
@@ -118,7 +121,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -134,6 +137,9 @@ export async function record(args: string[]) {
   if (v.write !== undefined && (!v.write.endsWith('.spec.ts') || existsSync(v.write)))
     throw new Error('Choose a new .spec.ts path.');
   const draft = v['draft-writes'];
+  const status = v['expect-status'];
+  if (status && (!draft || !/^[a-z][a-z0-9_-]{0,63}$/i.test(status)))
+    throw new Error('Use --expect-status with --draft-writes and a short status name.');
   if (draft && v.write) throw new Error('Choose either --draft-writes or --write.');
   if (draft && (!draft.endsWith('.mjs') || lstatSync(draft, { throwIfNoEntry: false })))
     throw new Error('Choose a new .mjs path for --draft-writes.');
@@ -174,7 +180,11 @@ export async function record(args: string[]) {
   const blockWorkers = !!v['block-service-workers'];
   const options = { open: !!driver?.open, blockWorkers, ignoreHTTPSErrors: !!v['ignore-https-errors'] };
   const saved = v.resume ? loadRecording(v.resume, url, options, delay) : undefined;
+  const rule = backgroundRule(driver?.backgroundForm, new URL(url).origin);
+  if (rule && !driver?.read) throw new Error('Use a read helper with a background form.');
   if (saved) {
+    if (rule?.digest !== saved.recording.background)
+      throw new Error('Resume with the same background form.');
     if (!driver?.read || !!saved.recording.beforeSave !== !!driver.beforeSave)
       throw new Error('Resume with read and the original save hooks.');
     if (saved.review ? !reviewed(driver.verifyWrites, saved.review) : driver.verifyWrites)
@@ -184,7 +194,7 @@ export async function record(args: string[]) {
   let source: string | undefined;
   let draftFailure: string | undefined;
   const collect: VerifyWrites = async (responses, primary) => {
-    const plan = await observeWrites(responses, primary);
+    const plan = await observeWrites(responses, primary, status && statusDigest(status));
     if (typeof plan === 'string') {
       draftFailure = plan;
       return false;
@@ -193,6 +203,13 @@ export async function record(args: string[]) {
     if (id) review = reviewId(plan, id);
     source = draftWrites(plan, id);
     return true;
+  };
+  let backgroundWrites = 0;
+  const hooks = {
+    beforeSave: driver?.beforeSave,
+    verifyWrites: draft ? collect : driver?.verifyWrites,
+    backgroundForm: driver?.backgroundForm,
+    onBackgroundWrite() { backgroundWrites++; },
   };
   const interrupt = new AbortController();
   const { signal } = interrupt;
@@ -228,6 +245,7 @@ export async function record(args: string[]) {
         captured.recording,
         driver?.open,
         driver?.read,
+        hooks,
       );
     } catch (error) {
       if (error instanceof RecordingError && (
@@ -259,7 +277,9 @@ export async function record(args: string[]) {
     if (captured?.recording.batch)
       report = { ...report, writesPerSave: captured.recording.batch.steps.length };
     if (driver?.read) report = { ...report, readSource: 'helper' };
+    if (rule) report = { ...report, backgroundWrites };
     if (v.json) return console.log(JSON.stringify({ ...report, left }));
+    if (rule) console.log('Background form posts: ' + backgroundWrites);
     if (blockWorkers) console.log('Service workers blocked');
     if (captured?.recording.matchedBy === 'response')
       console.log('Matched fields in the save response');
@@ -297,7 +317,7 @@ export async function record(args: string[]) {
         }),
       driver?.open,
       driver?.read,
-      draft ? { verifyWrites: collect, beforeSave: driver.beforeSave } : driver,
+      hooks,
     );
     const { recording } = captured;
     if (delay !== undefined) recording.settleMs = delay;
@@ -358,7 +378,7 @@ export async function record(args: string[]) {
             driver?.open,
             driver?.read,
             expected,
-            driver,
+            hooks,
           );
           expected = ['original', 'original'];
           results.push({ scenario, outcome: 'preserved', retriedAfter });

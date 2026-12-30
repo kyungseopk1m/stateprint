@@ -441,6 +441,14 @@ recorded button as submitter. Replay checks the transport, destination,
 identifiers and edited values before sending.
 It stops if the fields and button no longer belong to the same form.
 
+On `main`, a standalone `span` can also trigger a save. It needs a visible
+Save, Update, Apply or Submit label and a unique, stable ID containing one
+of those words, such as `album-save`. Use a [read helper](#cross-check-a-saved-record).
+The recorder accepts only a single form-encoded XHR POST with both fields
+and a separate record identifier in its body. It checks the ID and
+destination again before sending. A second write stops recording after
+the demonstration. See the [album example](field-notes.md#piwigo).
+
 For a POST navigation, demonstrate a native submit button with a stable
 form destination. The submit event must reach the window with the
 original submit button still attached and must not be cancelled. If the
@@ -569,6 +577,33 @@ a late request doesn't escape observation.
 By default the match only describes the submitted data. The recorder stops without
 replaying either request or writing a regression.
 
+### Separate a background form from a save
+
+On `main`, a driver or helper module can export `backgroundForm` alongside
+`read`. Use this only after you have verified that the matching request
+cannot edit either field or perform part of the save.
+
+```js
+export const backgroundForm = {
+  path: '/locks',
+  fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ },
+};
+```
+
+Only same-origin main-frame fetch or XHR POSTs to that exact path without
+a query qualify. The body must be URL-encoded and match the entire field
+set without duplicates. Give `action` a fixed string. Other values can be
+strings or regular expressions matching the whole value. Global and
+sticky expressions are rejected. Keep the path separate from every save
+request. Never include credentials or actual nonce values in your driver.
+
+Matching requests still reach the server. Stateprint counts them under
+`backgroundWrites` in CLI JSON and excludes them from the recorded group.
+It does not verify their responses or infer their effect. Unknown writes
+still interrupt the check. The recording binds the rule by digest. Keep
+the export for resume and for the generated spec. An overly broad rule
+can hide an application write. See the [WordPress example](field-notes.md#wordpress).
+
 ### Resume after one demonstration
 
 On `main` (unreleased), use this when you need time to review a group
@@ -659,8 +694,16 @@ bodies. Signatures are hashes. They can change across sessions and are
 sensitive. The primary body can change between edits. Check the target
 ID yourself. A signature cannot tell whether the initial save was correct.
 
+If the primary JSON response uses `status` for a domain value, add
+`--expect-status publish` to the draft command. Supply the expected string
+explicitly. It must start with a letter and contain at most 64 ASCII
+letters, digits, underscores or hyphens. The draft stores a digest and
+requires an exact match on every primary response. A missing status,
+non-JSON body, changed value or separate error indicator stops the check.
+Omit this option on resume. The status alone cannot confirm a save.
+
 For JSON responses the draft also checks observed top-level `ok`,
-`success`, `value`, `result` and `status` fields. Only `true`, `"ok"` and
+`success`, `value`, `result` and `status` fields. Except for that explicit status, only `true`, `"ok"` and
 `"success"` are accepted for those fields. A nonempty `error`, `errors`,
 `failed` or `failure` indicator stops drafting. Empty arrays and objects
 are allowed. An empty `signals` list means there is no inferred

@@ -1,0 +1,108 @@
+# When save order matters
+
+These local runs used the unreleased [recorder](record.md) on `main`.
+They describe specific fixtures and editor settings. They do not establish
+a bug in every installation of an application.
+
+We edited two fields on a disposable record. In a serial run the second
+editor opened **after** the first save. In a stale run both editors opened
+**before** either save. We swapped the field order and repeated both
+runs. Plain Playwright and direct database reads provided the comparison.
+
+| Editor and fields | First field saved last from a stale tab | Second field saved last from a stale tab |
+| --- | --- | --- |
+| WordPress 7.2, title and body | Body reverted | Both kept |
+| Piwigo 16.5.0, album name and description | Description reverted | Name reverted |
+| Airflow 3.4.1, connection host and description | Both kept | Both kept |
+| NetBox 4.7.8, manufacturer name and description | Second save rejected | Second save rejected |
+
+All eight serial runs kept both edits. The recorder identified the three
+overwrites and generated a failing Playwright test for each. None of
+the other 13 cases produced an overwrite report. These are 16 distinct
+scenarios across four fixtures, a small targeted check. Repeated runs
+of generated tests are excluded.
+
+## WordPress
+
+Use a local published post with a plain body in the code editor. Enable
+the Custom Fields panel and leave it empty. In our run, Save sent a JSON
+POST for the post itself, then a multipart POST for metadata that redirected
+to an HTML page. A stale title edit sent the old body along with the new
+title. The reverse edit sent the body without the title.
+
+Two things interrupted recording at [9852b1f](https://github.com/kyungseopk1m/stateprint/tree/9852b1f).
+The draft didn't recognize `status: "publish"`. A hand-written verifier
+worked for a quick edit, but waiting 11.5 seconds also captured a lock
+refresh before Save.
+
+Our [driver](record.md) opened the editor, demonstrated both edits and
+read the saved values independently. We added this export for post 1
+after inspecting the refresh request:
+
+```js
+export const backgroundForm = {
+  path: '/wp-admin/admin-ajax.php',
+  fields: {
+    action: 'heartbeat',
+    screen_id: 'post',
+    has_focus: /true|false/,
+    interval: '10',
+    'data[wp-refresh-post-lock][post_id]': '1',
+    'data[wp-refresh-post-lock][lock]': /[0-9]{10}:[0-9]+/,
+    _nonce: /[A-Za-z0-9]{10}/,
+  },
+};
+```
+
+Check the payload in your own fixture. A heartbeat can carry other work.
+Never exclude the entire AJAX endpoint. The rule lets the matching
+request through and does not check whether the lock was renewed.
+
+With a local build installed, set `$EDITOR_URL` to the loopback edit URL
+and supply your own driver and disposable login:
+
+```sh
+npx stateprint record "$EDITOR_URL" --run --driver edit.mjs --storage-state login.json \
+  --draft-writes checks.mjs --expect-status publish --save-recording edit.json --json
+```
+
+Check that the report counts the refresh separately from the two writes.
+`publish` is a post state. Verify the post ID, the metadata request and
+its effect in the [review callback](record.md#resume-after-one-demonstration).
+Re-export `verifyWrites` from `edit.mjs`. Keep the post as saved and resume:
+
+```sh
+npx stateprint record "$EDITOR_URL" --run --driver edit.mjs --storage-state login.json \
+  --resume edit.json --write lost.spec.ts
+```
+
+The recording contains the URL and both sets of field values. Keep it
+and the login private. Reuse the same local login in Playwright when
+running the generated test. Restore the fixture between independent runs.
+
+## Piwigo
+
+In album properties, edit the name and description, leaving the parent
+unchanged. Save Settings was a standalone `span` with ID
+`cat-properties-save`. The earlier recorder saw the write but missed
+the click. The same driver now records the click and checks the
+`category_id` and query on the form-encoded XHR POST to
+`ws.php?format=json&method=pwg.categories.setInfo`.
+
+Use a [read helper](record.md#cross-check-a-saved-record) to read that
+album's stored fields. One demonstration and a resume produced two
+regressions. For this single request, you can also go straight to
+`--write lost.spec.ts` without a draft.
+
+Changing the parent as well introduced a separate move request. Recording
+stopped without a regression. The demonstration had already changed the
+album, so inspect the parent too when resetting the fixture.
+
+## Preserved edits and rejected saves
+
+Airflow sent PATCH requests with a field mask. Its stale saves preserved
+both fields. NetBox returned HTTP 200 with a conflict warning and kept
+only the first edit. Stateprint returned `SECOND_SAVE_MISMATCH`, an
+inconclusive result. The CLI stopped there, so we used the replay API to
+check the reverse order separately. Neither application produced a
+regression file.

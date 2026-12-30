@@ -5,7 +5,7 @@ import { writeFingerprint, type VerifyWrites } from './record-batch.js';
 
 const flags = ['ok', 'success', 'value', 'result', 'status'] as const;
 
-type Step = { method: string; status: number; signature: string; signals: string[] };
+type Step = { method: string; status: number; signature: string; signals: string[]; statusHash?: string };
 type WritePlan = { primary: number; steps: Step[] };
 
 function hasError(value: unknown) {
@@ -13,7 +13,11 @@ function hasError(value: unknown) {
   return Boolean(value);
 }
 
-async function describe(response: Response, primary: boolean): Promise<Step | string> {
+export function statusDigest(status: string) {
+  return createHash('sha256').update(status).digest('hex');
+}
+
+async function describe(response: Response, primary: boolean, statusHash?: string): Promise<Step | string> {
   const request = response.request();
   const type = response.headers()['content-type']?.split(';')[0]?.trim().toLowerCase() ?? '';
   const identity = [new URL(response.url()).origin, type, writeFingerprint(request, primary)];
@@ -24,7 +28,9 @@ async function describe(response: Response, primary: boolean): Promise<Step | st
   }
   const signature = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const signals: string[] = [];
-  if (response.status() !== 204 && (type === 'application/json' || type.endsWith('+json'))) {
+  const json = response.status() !== 204 && (type === 'application/json' || type.endsWith('+json'));
+  if (statusHash && !json) return 'Expected a JSON status on the primary response.';
+  if (json) {
     const large = 'JSON response exceeds the size limit.';
     if (Number(response.headers()['content-length']) > 262144) return large;
     let body;
@@ -39,24 +45,27 @@ async function describe(response: Response, primary: boolean): Promise<Step | st
       return 'Expected a JSON object.';
     if ([body.error, body.errors, body.failed, body.failure].some(hasError))
       return 'Response contains an error indicator.';
+    if (statusHash && (typeof body.status !== 'string' || statusDigest(body.status) !== statusHash))
+      return 'The primary response did not match the expected status.';
     for (const key of flags) {
+      if (key === 'status' && statusHash) continue;
       const value = body[key];
       if (value === undefined) continue;
       if (value === true || value === 'success' || value === 'ok') signals.push(key + '=' + value);
       else return `Unrecognized success indicator in "${key}". Check the application response.`;
     }
   }
-  return { method: request.method(), status: response.status(), signature, signals };
+  return { method: request.method(), status: response.status(), signature, signals, ...(statusHash && { statusHash }) };
 }
 
-export async function observeWrites(responses: readonly Response[], primary: number) {
+export async function observeWrites(responses: readonly Response[], primary: number, statusHash?: string) {
   if (
     responses.length < 2 || responses.length > 4 ||
     !Number.isInteger(primary) || primary < 0 || primary >= responses.length
   ) return 'Expected a primary request in a group of two to four writes.';
   const steps: Step[] = [];
   for (const [i, response] of responses.entries()) {
-    const step = await describe(response, i === primary);
+    const step = await describe(response, i === primary, i === primary ? statusHash : undefined);
     if (typeof step === 'string') return `Write ${i + 1}: ${step}`;
     steps.push(step);
   }
@@ -69,7 +78,7 @@ export async function matchesWritePlan(
   plan: WritePlan,
 ) {
   if (primary !== plan.primary || responses.length !== plan.steps.length) return false;
-  const actual = await observeWrites(responses, primary);
+  const actual = await observeWrites(responses, primary, plan.steps[primary]?.statusHash);
   return isDeepStrictEqual(actual, plan);
 }
 

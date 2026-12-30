@@ -1608,3 +1608,78 @@ test('declines a scoped XHR submitted without the demonstrated button', async (t
   await assert.rejects(capture(context, url, editScoped, open, read), /form POST/);
   assert.equal(writes(), 1);
 });
+
+function spanEditor(change) {
+  return (page) => page.locator('form').evaluate((form, change) => {
+    form.querySelector('button').remove();
+    const span = document.createElement('span');
+    span.id = 'album-save';
+    span.innerHTML = '<i></i>Save settings';
+    form.after(span);
+    const id = document.createElement('input');
+    id.name = 'category_id';
+    id.type = 'hidden';
+    id.value = change === 'id' ? '43' : '42';
+    if (change !== 'missing') form.append(id);
+    span.onclick = () => {
+      const request = new XMLHttpRequest();
+      request.open('POST', change === 'method' ? '/?method=move' : '/?method=edit');
+      request.send(new URLSearchParams(new FormData(form)));
+    };
+    if (change === 'dirty') {
+      span.setAttribute('aria-disabled', 'true');
+      span.textContent = 'Saved';
+      form.oninput = () => setTimeout(() => {
+        span.textContent = 'Save settings';
+        span.removeAttribute('aria-disabled');
+      }, 300);
+    }
+    if (change === 'disabled') span.setAttribute('aria-disabled', 'true');
+    if (change === 'label') span.textContent = 'Save copy';
+    if (change === 'duplicate') span.after(span.cloneNode(true));
+  }, change);
+}
+
+async function editSpan(page) {
+  await page.getByTestId('heading').fill('Final');
+  await page.locator('textarea').fill('Three\nFour');
+  await page.locator('#album-save').filter({ hasText: /^Save(?: settings)?$/ }).click();
+}
+
+test('pins a roleless span to the observed form ID and XHR action', async (t) => {
+  const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = spanEditor('dirty');
+  const { recording } = await capture(context, url, editSpan, open, read);
+  assert.equal(recording.span, true);
+  assert.doesNotMatch(JSON.stringify(recording), /method=edit|category_id/);
+  for (const change of ['method', 'id', 'missing', 'duplicate', 'label', 'disabled']) {
+    await assert.rejects(replay(context, recording, 'serial:first', spanEditor(change), read),
+      /Blocked a form|recorded Save/);
+    assert.equal(writes(), 1, change);
+  }
+  await replay(context, recording, 'serial:first', open, read);
+  assert.equal(writes(), 3);
+});
+
+test('requires an independent reader and an ID for a span save', async (t) => {
+  for (const mode of ['missing', 'normal']) {
+    const { context, url, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+    await assert.rejects(capture(context, url, editSpan, spanEditor(mode), mode === 'missing' ? read : undefined),
+      /non-button Save/);
+    assert.equal(writes(), 1);
+  }
+});
+
+test('keeps the native submitter when a span forwards the click', async (t) => {
+  const { context, url, read } = await editor(t, 'application/x-www-form-urlencoded');
+  const open = (page) => page.evaluate(() => {
+    const span = document.createElement('span');
+    span.id = 'album-save';
+    span.textContent = 'Save';
+    span.onclick = () => document.querySelector('button').click();
+    document.body.append(span);
+  });
+  const { recording } = await capture(context, url, editSpan, open, read);
+  assert.equal(recording.span, undefined);
+  assert.equal(recording.formPost, true);
+});

@@ -89,3 +89,18 @@ test('a reviewed plan still requires matching responses and explicit application
     assert.equal(await check([response({ error: true }), save], 1), false);
   }
 });
+
+test('pins an explicit primary JSON status without accepting other errors or printing its value', async () => {
+  const { statusDigest } = await import('../dist/record-draft.js');
+  const status = statusDigest('publish');
+  const primary = response({ status: 'publish' });
+  const plan = await observeWrites([primary, companion], 0, status);
+  assert.doesNotMatch(draftWrites(plan), /publish/);
+  assert.equal(await matchesWritePlan([primary, companion], 0, plan), true);
+  for (const body of [{}, { status: 'ok' }, { status: 'Publish' }, { status: 'publish', errors: ['x'] },
+    { status: 'publish', success: false }, { status: true }]) {
+    assert.equal(await matchesWritePlan([response(body), companion], 0, plan), false);
+  }
+  assert.match(await observeWrites([primary, primary], 0, status), /^Write 2:/);
+  assert.match(await observeWrites([response({}, { status: 204 }), companion], 0, status), /^Write 1:/);
+});

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { capture, matchesWritePlan, replay } from '../../dist/record.js';
+import { capture, leftover, matchesWritePlan, replay } from '../../dist/record.js';
 import { observeWrites } from '../../dist/record-draft.js';
 import { startProfile } from '../../examples/playwright/profile.mjs';
 
@@ -391,4 +391,111 @@ test('checks the multipart status and redirect even with a permissive helper', a
     await assert.rejects(replay(context, recording, 'serial:first', withPreferences('redirect-other'),
       read, undefined, hooks), /verify all writes/);
   }
+});
+
+const backgroundForm = { path: '/locks', fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ } };
+
+function withLock(mode) {
+  return async (page) => {
+    await withPreferences()(page);
+    await page.route('**/locks', (route) => route.fulfill({ json: { ok: true } }));
+    await page.evaluate((mode) => {
+      const button = document.querySelector('button');
+      const save = button.onclick;
+      button.onclick = async () => {
+        const body = new URLSearchParams({ action: 'heartbeat', id: '42', tick: String(Date.now()) });
+        if (mode === 'extra') body.set('name', 'unexpected');
+        if (mode === 'changed') body.set('action', 'save');
+        await fetch('/locks', { method: 'POST', body });
+        await save();
+      };
+    }, mode);
+  };
+}
+
+test('keeps a lock refresh outside the save group and refuses a changed request', async (t) => {
+  const { context, read, edit, url, server } = await setup(t);
+  const open = withLock('valid');
+  let seen = 0;
+  const hooks = { verifyWrites, backgroundForm, onBackgroundWrite: () => seen++ };
+  const { recording } = await capture(context, url, edit, open, read, hooks);
+  assert.equal(seen, 1);
+  assert.equal(recording.batch.steps.length, 2);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read, undefined, { verifyWrites }),
+    /background form/);
+  for (const change of ['extra', 'changed']) {
+    await assert.rejects(replay(context, recording, 'serial:first', withLock(change), read, undefined, hooks),
+      /unexpected write/);
+    assert.equal(server.writes.length, 1);
+  }
+  await replay(context, recording, 'serial:first', open, read, undefined, hooks);
+  assert.equal(seen, 3);
+  assert.equal(server.writes.length, 3);
+  const inspect = (action) => async (...args) => {
+    const page = context.pages().at(-1);
+    if (page) await page.evaluate(async (action) => {
+      const body = new URLSearchParams({ action, id: '42', tick: '123' });
+      await fetch('/locks', { method: 'POST', body });
+    }, action);
+    return read(...args);
+  };
+  await leftover(context, recording, open, inspect('heartbeat'), hooks);
+  assert.equal(seen, 4);
+  await assert.rejects(leftover(context, recording, open, inspect('save'), hooks), /verification tab/);
+});
+
+test('reports a changed background payload during capture', async (t) => {
+  const { context, url, edit, read } = await setup(t);
+  await assert.rejects(capture(context, url, edit, withLock('extra'), read, { verifyWrites, backgroundForm }),
+    /Unexpected write at the background form path/);
+});
+
+test('carries a declared status and background form through resume into a generated test', async (t) => {
+  const { cwd, run } = workspace(t);
+  const server = await startProfile('full');
+  t.after(server.close);
+  const args = [resolve('dist/cli.js'), 'record', server.baseURL, '--run', '--driver', 'driver.mjs', '--json'];
+  const driver = join(cwd, 'driver.mjs');
+  const source = `
+    ${withPreferences}
+    ${withLock}
+    export const backgroundForm = { path: '/locks', fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ } };
+    export async function open(page) {
+      await withLock('valid')(page);
+      await page.route('**/profile', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ok: true, status: 'publish' } });
+      });
+    }
+    ${draftDriver().slice(draftDriver().indexOf('export async function read'))}
+  `;
+  writeFileSync(driver, source);
+  const invalid = await run(...args, '--expect-status', 'publish');
+  assert.equal(invalid.code, 1);
+  assert.equal(server.writes.length, 0);
+  const draft = await run(...args, '--draft-writes', 'checks.mjs', '--expect-status', 'publish',
+    '--save-recording', 'edit.json');
+  assert.equal(draft.code, 0, draft.stdout + draft.stderr);
+  assert.equal(JSON.parse(draft.stdout).backgroundWrites, 1);
+  const file = join(cwd, 'checks.mjs');
+  const checks = readFileSync(file, 'utf8');
+  assert.doesNotMatch(checks + draft.stdout + readFileSync(join(cwd, 'edit.json'), 'utf8'), /publish|heartbeat/);
+  writeFileSync(file, checks.replace('plan, undefined', 'plan, ' + verifyWrites));
+  const reviewed = source + "\nexport { verifyWrites } from './checks.mjs';";
+  writeFileSync(driver, reviewed.replace("path: '/locks'", "path: '/other'"));
+  const resume = () => run(...args, '--resume', 'edit.json', '--write', 'lost.spec.ts');
+  assert.match((await resume()).stderr, /same background form/);
+  assert.equal(server.writes.length, 1);
+  writeFileSync(driver, reviewed);
+  const result = await resume();
+  assert.equal(result.code, 3, result.stdout + result.stderr);
+  assert.equal(JSON.parse(result.stdout).backgroundWrites, 11);
+  assert.match(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /backgroundForm/);
+  const regression = await run(resolve('node_modules/playwright/cli.js'), 'test',
+    'lost.spec.ts', '--workers=1', '--reporter=json');
+  assert.equal(regression.code, 1, regression.stderr);
+  const report = JSON.parse(regression.stdout);
+  assert.equal(report.stats.unexpected, 2);
+  for (const entry of report.suites[0].specs)
+    assert.match(entry.tests[0].results[0].error.message, /OVERWRITTEN/);
 });

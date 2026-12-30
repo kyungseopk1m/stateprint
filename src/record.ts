@@ -9,6 +9,7 @@ import {
   type VerifyWrites,
   type WriteBatch,
 } from './record-batch.js';
+import { backgroundRule, type BackgroundForm } from './record-background.js';
 import { wait } from './check.js';
 import { SaveMismatch, type ObservedPair } from './record-mismatch.js';
 import { loadStoredRecord } from './stored.js';
@@ -19,7 +20,7 @@ export { matchesWritePlan, reviewWrites } from './record-draft.js';
 
 type Field = { css: string; before: string; after: string };
 type Candidate = Field & { alternate?: { css: string; type: string } };
-type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' | 'form' };
+type SaveButton = { button: string; buttonCss?: string; buttonScope?: 'fieldset' | 'form'; span?: true };
 type Click = SaveButton & {
   repeat?: boolean;
   delegated?: boolean;
@@ -38,6 +39,7 @@ type Recording = SaveButton & {
   formQuery?: string;
   task?: string;
   batch?: WriteBatch;
+  background?: string;
   beforeSave?: true;
   settleMs?: number;
   keys: string[];
@@ -46,7 +48,12 @@ type Recording = SaveButton & {
 };
 type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
-type SaveHooks = { verifyWrites?: VerifyWrites; beforeSave?: Opener };
+type SaveHooks = {
+  verifyWrites?: VerifyWrites;
+  beforeSave?: Opener;
+  backgroundForm?: BackgroundForm;
+  onBackgroundWrite?: () => void;
+};
 type RecordedState = 'original' | 'demonstrated';
 export type RecordedPair = readonly [RecordedState, RecordedState];
 
@@ -83,6 +90,16 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
 
 function buttonInspector() {
   const buttons = 'button,input[type=submit],input[type=button],input[type=image],[role=button]';
+  function saveSpan(el: Element) {
+    return el instanceof HTMLSpanElement &&
+      /(?:^|[-_])(save|apply|update|submit)(?:$|[-_])/i.test(el.id) &&
+      /^[a-z][a-z_-]*$/i.test(el.id) &&
+      /^(?:[\ue000-\uf8ff] )?(save|update|apply|submit)\b/i.test(label(el)) &&
+      !el.closest('[aria-disabled="true"]') &&
+      !el.closest('form,a,button,label,[role],[contenteditable],[inert],[hidden]') &&
+      !el.querySelector('button,a,input,textarea,select,[role],[contenteditable]') &&
+      el.checkVisibility({ visibilityProperty: true });
+  }
   function buttonText(el: Element) {
     if (el instanceof HTMLInputElement) return el.value;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -186,10 +203,10 @@ function buttonInspector() {
     if (method === 'post' && url.origin === location.origin && !url.username && !url.password)
       return url;
   }
-  return { buttons, label, grouped, destination, toolbar, proxy };
+  return { buttons, label, grouped, destination, toolbar, proxy, saveSpan };
 }
 
-function listen({ buttons, label, grouped, destination, toolbar, proxy }: ReturnType<typeof buttonInspector>) {
+function listen({ buttons, label, grouped, destination, toolbar, proxy, saveSpan }: ReturnType<typeof buttonInspector>) {
   const originals = new WeakMap<Element, string>();
   const edits = new Map<Element, Candidate>();
   let blocked = false;
@@ -307,8 +324,11 @@ function listen({ buttons, label, grouped, destination, toolbar, proxy }: Return
     'click',
     (event) => {
       if (!(event.target instanceof Element)) return;
-      const btn = event.target.closest(buttons);
+      const native = event.target.closest(buttons);
+      const btn = native ?? event.target.closest('span[id]');
       if (!btn) return;
+      if (!native && (!event.isTrusted || !saveSpan(btn) || sensitiveMarker(btn.id) ||
+          !uniqueSelector(btn, 'id'))) return;
       const identifies = (selector: string, element: Element) => {
         const matches = document.querySelectorAll(selector);
         return matches.length === 1 && matches[0] === element;
@@ -335,6 +355,7 @@ function listen({ buttons, label, grouped, destination, toolbar, proxy }: Return
         ...(!event.isTrusted && active?.event.eventPhase && proxy(btn, active.control) && { delegated: true }),
         ...(!event.isTrusted && btn === originalButton && { repeat: true }),
         ...buttonDetails(btn),
+        ...(!native && { span: true, buttonCss: uniqueSelector(btn, 'id')! }),
         submitUrl: destination(control?.form ?? btn)?.href,
         fields: valid ? [...edits.values()] : [],
       });
@@ -366,13 +387,14 @@ function queryDigest(url: URL) {
   if (url.search) return createHash('sha256').update(url.search).digest('hex');
 }
 
-async function formIdentity(request: Request, keys: string[], values: string[], task?: string) {
+async function formIdentity(request: Request, keys: string[], values: string[], task?: string, span?: true) {
   const type = request.headers()['content-type'] ?? '';
   const mime = type.split(';')[0]?.trim().toLowerCase();
   const data = request.postData();
   if (
     !data ||
     data.length > bodyLimit ||
+    (span && mime !== 'application/x-www-form-urlencoded') ||
     (mime !== 'application/x-www-form-urlencoded' && mime !== 'multipart/form-data')
   )
     throw new RecordingError('Cannot verify the submitted form.');
@@ -394,6 +416,7 @@ async function formIdentity(request: Request, keys: string[], values: string[], 
   }
   if (!keys.every((key) => fields.some(([name]) => name === key)))
     throw new RecordingError('Missing value in the submitted form.');
+  if (span && !ids.some(([, value]) => value.trim())) return;
   if (ids.length) return createHash('sha256').update(JSON.stringify(ids)).digest('hex');
 }
 
@@ -512,7 +535,8 @@ async function resolveSelector(page: Page, { css, alternate }: Candidate) {
   return chosen;
 }
 
-function namedButtons(page: Page, { button, buttonScope, fields }: SaveButton & { fields: Field[] }) {
+function namedButtons(page: Page, { button, buttonScope, fields, span, buttonCss }: SaveButton & { fields: Field[] }) {
+  if (span && buttonCss) return page.locator(buttonCss);
   const scope = buttonScope
     ? page.locator(fields[0]!.css).locator(buttonScope === 'form' ? 'xpath=ancestor::form[1]' : 'xpath=ancestor::fieldset[1]')
     : page;
@@ -524,11 +548,11 @@ async function saveButton(
   recording: SaveButton & { fields: Field[] } & Partial<Pick<Recording, 'formPost' | 'path' | 'formQuery' | 'task'>>,
   expected?: string[],
 ) {
-  const { button, buttonCss, buttonScope, fields } = recording;
-  const path = recording.formPost ? recording.path : undefined;
+  const { button, buttonCss, buttonScope, fields, span } = recording;
+  const path = recording.formPost && !span ? recording.path : undefined;
   const selectors = fields.map((f) => f.css);
   const named = namedButtons(page, recording);
-  const marker = buttonCss === undefined ? undefined : page.locator(buttonCss);
+  const marker = span || buttonCss === undefined ? undefined : page.locator(buttonCss);
   const match = marker ? named.and(marker) : named;
   const mismatch = () => {
     const hint = path
@@ -541,9 +565,15 @@ async function saveButton(
     throw mismatch();
   }
   if (marker) await match.waitFor({ state: 'attached', timeout: 2000 }).catch(missing);
-  const ready = expected ? match.and(page.getByRole('button', { disabled: false })) : match;
-  const target = await ready.elementHandle().catch(missing);
   const inspector = await page.evaluateHandle(buttonInspector);
+  if (span && buttonCss) {
+    await page.waitForFunction(({ inspector, buttonCss, button }) => {
+      const el = document.querySelector(buttonCss);
+      return el && inspector.saveSpan(el) && inspector.label(el) === button;
+    }, { inspector, buttonCss, button }, { timeout: 2000 }).catch(missing);
+  }
+  const ready = expected && !span ? match.and(page.getByRole('button', { disabled: false })) : match;
+  const target = await ready.elementHandle().catch(missing);
   const matched = await match.evaluateAll(
     (elements, { target }) => elements.length === 1 && elements[0] === target,
     { target },
@@ -557,7 +587,7 @@ async function saveButton(
   }, { inspector, selectors, task });
   if (path && (!action || queryDigest(new URL(action)) !== recording.formQuery)) throw mismatch();
   const guard = await target.evaluateHandle(
-    (el, { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task }) => {
+    (el, { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task, span }) => {
       const control = task ? inspector.toolbar(el, selectors) : undefined;
       function destination() {
         const current = task ? inspector.toolbar(el, selectors) : undefined;
@@ -567,6 +597,7 @@ async function saveButton(
       }
       function valid() {
         if (path && (!action || destination() !== action)) return false;
+        if (span && !inspector.saveSpan(el)) return false;
         if (inspector.label(el) !== button) return false;
         if (buttonCss) {
           const matches = document.querySelectorAll(buttonCss);
@@ -625,7 +656,7 @@ async function saveButton(
       }
       return () => clicked;
     },
-    { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task },
+    { inspector, button, buttonCss, buttonScope, selectors, expected, path, action, task, span },
   );
   if (!(await guard.evaluate((check) => !!check))) throw mismatch();
   return async () => {
@@ -729,12 +760,15 @@ async function readEditor<T>(
   url: string,
   open: Opener | undefined,
   inspect: (page: Page) => Promise<T>,
+  background: ReturnType<typeof backgroundRule>,
+  onBackgroundWrite: SaveHooks['onBackgroundWrite'],
 ) {
   const origin = localUrl(url).origin;
   const page = await visit(context, url, open);
   let wrote = false;
   page.on('request', (request) => {
-    if (isWrite(request, origin)) wrote = true;
+    if (background?.matches(request, page)) onBackgroundWrite?.();
+    else if (isWrite(request, origin)) wrote = true;
   });
   let result: T;
   try {
@@ -752,14 +786,16 @@ export async function capture(
   edit: (page: Page) => Promise<void>,
   open?: Opener,
   reader?: Reader,
-  { verifyWrites, beforeSave }: SaveHooks = {},
+  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite }: SaveHooks = {},
 ): Promise<{ recording: Recording; target: string }> {
   if (beforeSave !== undefined && typeof beforeSave !== 'function')
     throw new RecordingError('Expected a beforeSave helper.');
   if (verifyWrites !== undefined && (typeof verifyWrites !== 'function' || !reader))
     throw new RecordingError('Use verifyWrites with a read helper.');
+  const origin = localUrl(url).origin;
+  const background = backgroundRule(backgroundForm, origin);
+  if (background && !reader) throw new RecordingError('Use a read helper with a background form.');
   const page = await visit(context, url, open);
-  const origin = new URL(url).origin;
   const clicks: Click[] = [];
   const writes: Request[] = [];
   let beforeClick = 0;
@@ -805,13 +841,20 @@ export async function capture(
       if (frame !== page.mainFrame()) return;
       if (value === 'submitted') submitted = true;
       else if (value === 'intercepted') intercepted = true;
-      else clicks.push(value);
+      else {
+        if (!value.span && !writes.length && clicks.length === 1 && clicks[0]?.span) clicks.pop();
+        clicks.push(value);
+      }
     });
     await page.evaluate(listen, await page.evaluateHandle(buttonInspector));
     page.on('framenavigated', (frame) => {
       if (clicks.length && frame === page.mainFrame()) atNavigation ??= writes.length;
     });
     page.on('request', (r) => {
+      if (background?.matches(r, page)) {
+        onBackgroundWrite?.();
+        return;
+      }
       if (isWrite(r, origin)) {
         if (!clicks.length) beforeClick++;
         writes.push(r);
@@ -827,6 +870,8 @@ export async function capture(
           : 'A write started before a button click was recorded. Check for autosave or background requests.' +
               writeSummary(),
       );
+    if (background && writes.some(request => new URL(request.url()).pathname === background.path))
+      throw new RecordingError('Unexpected write at the background form path. Check the fields and use a separate path for saves.');
     const click = clicks[0];
     const repeatedSubmit = verifyWrites && clicks.length === 2 && submitted &&
       clicks[1]?.repeat && click?.submitUrl && writes.at(-1)?.isNavigationRequest() &&
@@ -843,6 +888,8 @@ export async function capture(
       !/^(?:[\ue000-\uf8ff] )?(save|update|apply|submit)\b/i.test(click.button)
     )
       throw new RecordingError('Expected two identifiable text fields and one Save click.');
+    if (click.span && (!reader || writes.length !== 1))
+      throw new RecordingError('A non-button Save requires read and one XHR form POST.');
     const values = click.fields.map((f) => f.after);
     if (
       values.some((v) => !v) ||
@@ -899,6 +946,7 @@ export async function capture(
         if ((await input(fresh, f)) !== f.after)
           throw new RecordingError('Recorded changes did not persist.');
       }
+      if (click.span) return;
       const matches = await namedButtons(fresh, click).count();
       if (!click.buttonCss && !click.buttonScope && (click.repeated || matches > 1)) {
         throw new RecordingError(
@@ -906,22 +954,24 @@ export async function capture(
         );
       }
       if (matches) await saveButton(fresh, click);
-    });
+    }, background, onBackgroundWrite);
     let identity: string | undefined;
     let formQuery: string | undefined;
     const task = delegated ? click.task : undefined;
-    const xhr = click.buttonScope === 'form' && !req.isNavigationRequest();
-    if (xhr && (!intercepted || !reader || req.method() !== 'POST' || req.resourceType() !== 'xhr'))
+    const xhr = !!click.span || (click.buttonScope === 'form' && !req.isNavigationRequest());
+    if (xhr && ((!click.span && !intercepted) || !reader || req.method() !== 'POST' || req.resourceType() !== 'xhr'))
       throw new RecordingError('Expected a form POST with a read helper for the recorded Save button.');
     if (req.isNavigationRequest() || xhr) {
       const target = new URL(req.url());
-      if ((!xhr && !submitted) || !click.submitUrl || (target.search && !reader) ||
-          click.submitUrl.split('#')[0] !== target.href.split('#')[0])
+      if (!click.span && ((!xhr && !submitted) || !click.submitUrl || (target.search && !reader) ||
+          click.submitUrl.split('#')[0] !== target.href.split('#')[0]))
         throw new RecordingError(
           'Use a stable native form POST destination and a read helper for query parameters.',
         );
       formQuery = queryDigest(target);
-      identity = await formIdentity(req, keys, values, task);
+      identity = await formIdentity(req, keys, values, task, click.span);
+      if (click.span && !identity)
+        throw new RecordingError('A non-button Save needs a record ID in the submitted form.');
     }
     if (reader) {
       const after = await snapshot(context, url, reader);
@@ -936,8 +986,10 @@ export async function capture(
         button: click.button,
         ...(click.buttonCss && { buttonCss: click.buttonCss }),
         ...(click.buttonScope && { buttonScope: click.buttonScope }),
+        ...(click.span && { span: true as const }),
         keys,
         ...(batch && { batch }),
+        ...(background && { background: background.digest }),
         ...(beforeSave && { beforeSave: true as const }),
         ...(reader && { requiresReader: true }),
         ...(reader && source !== 'json' && { matchedBy: source }),
@@ -966,7 +1018,11 @@ export async function leftover(
   r: Recording,
   open?: Opener,
   reader?: Reader,
+  { backgroundForm, onBackgroundWrite }: SaveHooks = {},
 ) {
+  const background = backgroundRule(backgroundForm, localUrl(r.url).origin);
+  if (background?.digest !== r.background || (background && !reader))
+    throw new RecordingError('Use the recorded background form and a read helper.');
   if ((r.requiresReader || r.matchedBy === 'response') && !reader)
     throw new RecordingError('A read helper is required.');
   const delay = settleDelay(r.settleMs);
@@ -978,7 +1034,7 @@ export async function leftover(
     const inputs: string[] = [];
     for (const field of r.fields) inputs.push(await input(page, field));
     return inputs;
-  });
+  }, background, onBackgroundWrite);
   if (reader) {
     await wait(delay);
     const stored = await snapshot(context, r.url, reader);
@@ -1016,10 +1072,13 @@ export async function replay(
   open?: Opener,
   reader?: Reader,
   expectedStart?: RecordedPair,
-  { verifyWrites, beforeSave }: SaveHooks = {},
+  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite }: SaveHooks = {},
 ) {
   if (r.beforeSave && typeof beforeSave !== 'function')
     throw new RecordingError('A beforeSave helper is required.');
+  const background = backgroundRule(backgroundForm, localUrl(r.url).origin);
+  if (background?.digest !== r.background || (background && (!reader || r.path === background.path)))
+    throw new RecordingError('Use the recorded background form and a read helper.');
   const batch = r.batch;
   if (batch !== undefined && (!batch || !validBatch(batch) || !reader || typeof verifyWrites !== 'function'))
     throw new RecordingError('A verified group of writes requires read and verifyWrites helpers.');
@@ -1036,6 +1095,8 @@ export async function replay(
   if (
     !['POST', 'PUT', 'PATCH'].includes(r.method) ||
     (r.buttonScope === 'form' && !r.formPost) ||
+    (r.span !== undefined && (r.span !== true || r.buttonScope || !r.buttonCss ||
+      !r.formIdentity || r.formPost !== 'xhr' || batch)) ||
     (r.task !== undefined && (r.formPost !== true || !r.requiresReader ||
       typeof r.task !== 'string' || !/^[a-z][a-z0-9_-]*\.(apply|save)$/i.test(r.task))) ||
     (r.formQuery !== undefined &&
@@ -1043,7 +1104,7 @@ export async function replay(
     (r.formIdentity !== undefined &&
       (!r.formPost || typeof r.formIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(r.formIdentity))) ||
     (r.formPost !== undefined && (r.method !== 'POST' ||
-      (r.formPost !== true && !(r.formPost === 'xhr' && r.buttonScope === 'form' && r.requiresReader)))) ||
+      (r.formPost !== true && !(r.formPost === 'xhr' && (r.buttonScope === 'form' || r.span) && r.requiresReader)))) ||
     typeof r.path !== 'string' || !r.path.startsWith('/') || /[?#]/.test(r.path)
   ) throw new RecordingError('Invalid recorded write destination.');
   const [a, b] = r.fields;
@@ -1069,6 +1130,10 @@ export async function replay(
     });
     page.on('request', (request) => {
       if (!isWrite(request, origin)) return;
+      if (background?.matches(request, page)) {
+        onBackgroundWrite?.();
+        return;
+      }
       if (conflict) precededBy.set(request, conflict);
       pending.add(request);
     });
@@ -1114,6 +1179,7 @@ export async function replay(
       if (requests[primary]?.isNavigationRequest() && frame === page.mainFrame()) landed = true;
     });
     await page.route('**/*', async (route, request) => {
+      if (!blocked && background?.matches(request, page)) return route.fallback();
       const navigation = request.isNavigationRequest();
       if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) {
         if (requests[primary] || !navigation || request.frame() !== page.mainFrame())
@@ -1130,7 +1196,7 @@ export async function replay(
         if (main && r.formPost) {
           const transport = r.formPost === 'xhr' ? !navigation && request.resourceType() === 'xhr' : navigation;
           matches = transport && request.method() === 'POST' && url.pathname === r.path &&
-            queryDigest(url) === r.formQuery && await formIdentity(request, r.keys, expected, r.task)
+            queryDigest(url) === r.formQuery && await formIdentity(request, r.keys, expected, r.task, r.span)
               .then((id) => id === r.formIdentity).catch(() => false);
         }
         if (matches && !blocked) {
@@ -1180,7 +1246,7 @@ export async function replay(
     checkEditor();
     const requests = r.formPost || batch
       ? await submitWrites(p, click, expected)
-      : [(await Promise.all([p.waitForRequest((q) => isWrite(q, origin)), click()]))[0]];
+      : [(await Promise.all([p.waitForRequest((q) => isWrite(q, origin) && !background?.matches(q, p)), click()]))[0]];
     const write = requests[batch?.primary ?? 0];
     if (
       !write ||

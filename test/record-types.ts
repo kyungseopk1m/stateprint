@@ -65,3 +65,7 @@ const checkedPlan: Promise<boolean> = matchesWritePlan(responses, 0, {
 const reviewed = reviewWrites({ id: 'example', primary: 0, steps: [] },
   (writes, primary) => writes[primary]?.ok() === true);
 reviewed(responses, 0);
+
+leftover(context, recording, undefined, textProfile.read, {
+  backgroundForm: { path: '/locks', fields: { action: 'heartbeat', id: '42', tick: /[0-9]+/ } },
+});

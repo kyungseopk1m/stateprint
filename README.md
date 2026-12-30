@@ -8,6 +8,12 @@ Catch a save that overwrites another field, an import that loses rows,
 or a delete that only partly succeeds. Stateprint checks the data before
 and after one action in your Playwright test.
 
+In a local WordPress test, saving the title from an older tab reverted
+the body. Saving in the opposite order kept both edits. Stateprint
+generated one regression for the failing order.
+[See the requests, database checks and examples from four editors](https://github.com/kyungseopk1m/stateprint/blob/main/docs/field-notes.md)
+using the unreleased recorder on `main`.
+
 ## Installation
 
 ```sh
