@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -94,4 +95,28 @@ test('warns before editing without printing hidden fields or running save helper
   const interrupted = await run('form').catch(error => error);
   assert.equal(interrupted.code, 130);
   assert.deepEqual(JSON.parse(interrupted.stdout), { status: 'interrupted', stage: 'inspect-form' });
+});
+
+test('waits for the rest of a streamed editor opened by a helper', async t => {
+  let visits = 0;
+  const server = createServer((req, res) => {
+    if (req.url !== '/edit') return res.end('Start');
+    const id = ++visits;
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.write('<form><input name="title">' + ' '.repeat(2048));
+    setTimeout(() => res.end(`<input type="hidden" name="form_build_id" value="${id}"></form>`), 500);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const report = await inspectForm(context, url, 'form', {
+    async open(page) {
+      await page.goto(url + '/edit', { waitUntil: 'commit' });
+      await page.locator('[name=title]').waitFor();
+    },
+  });
+  assert.deepEqual(report, { hiddenIds: 'changed', counts: [1, 1] });
 });

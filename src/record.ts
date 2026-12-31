@@ -80,7 +80,7 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   page.setDefaultTimeout(8000);
   try {
     if (typeof page.locator('button').and !== 'function')
-      throw new RecordingError('Recording requires Playwright 1.34 or later (locator.and).');
+      throw new UnsupportedPlaywright('Recording requires Playwright 1.34 or later (locator.and).');
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     if (new URL(page.url()).origin !== localUrl(url).origin) throw new Error('Unexpected origin.');
     await open?.(page);
@@ -89,6 +89,15 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   } catch (e) {
     await page.close();
     throw e;
+  }
+}
+
+async function openForInspection(context: BrowserContext, url: string, open?: Opener) {
+  try {
+    return await visit(context, url, open);
+  } catch (error) {
+    if (error instanceof UnsupportedPlaywright) throw error;
+    throw new RecordingError('Could not open the editor for observation.');
   }
 }
 
@@ -104,12 +113,13 @@ export async function inspectForm(
   if (typeof selector !== 'string' || !selector.trim())
     throw new RecordingError('Provide a CSS selector for one form.');
   async function sample() {
-    const page = await visit(context, target.href, open).catch(() => {
-      throw new RecordingError('Could not open the editor for observation.');
-    });
+    const page = await openForInspection(context, target.href, open);
     try {
+      await page.waitForLoadState('domcontentloaded').catch(() => {
+        throw new RecordingError('Could not finish loading the form.');
+      });
       const ids = await page.evaluate(({ selector, idNames, origin }) => {
-        if (location.origin !== origin) return;
+        if (location.origin !== origin || document.readyState === 'loading') return;
         const forms = document.querySelectorAll(selector);
         const form = forms[0];
         if (forms.length !== 1 || !(form instanceof HTMLFormElement)) return;
@@ -143,9 +153,7 @@ export async function inspectBackground(
     throw new RangeError('Observe for 1 to 60000 milliseconds.');
   const target = localUrl(url);
   const rule = backgroundRule(backgroundForm, target.origin);
-  const page = await visit(context, target.href, open).catch(() => {
-    throw new RecordingError('Could not open the editor for observation.');
-  });
+  const page = await openForInspection(context, target.href, open);
   try {
     const report = await observeBackground(page, duration, rule);
     if (!report) throw new RecordingError('The editor changed during observation.');
@@ -775,6 +783,7 @@ export class WriteConflict extends Error {
 }
 
 export class RecordingError extends Error {}
+class UnsupportedPlaywright extends RecordingError {}
 
 async function snapshot(context: BrowserContext, url: string, reader: Reader) {
   localUrl(url);

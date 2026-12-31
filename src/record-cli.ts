@@ -339,7 +339,7 @@ export async function record(args: string[]) {
       if (v.json) return console.log(JSON.stringify({ status: 'observed', ...report }));
       console.log('Hidden ID fields: ' + report.hiddenIds + ' (' + report.counts.join(' then ') + ').');
       console.log(report.hiddenIds === 'changed'
-        ? 'Replay may block the next save. Check the record and any rotating IDs before editing.'
+        ? 'Form replay may block the next save. Check the record and how the app submits these IDs.'
         : 'This does not check what changes on submission.');
       return;
     }

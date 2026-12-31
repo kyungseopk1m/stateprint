@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { inspectBackground, inspectForm } from '../dist/record.js';
 import { backgroundRule, wordpressPostLock } from '../dist/record-background.js';
 
 const origin = 'http://localhost';
@@ -43,4 +44,12 @@ test('requires an explicit decimal post ID for a reviewed lock', () => {
   for (const id of [0, 42, '0', '042', '', '1.0', ' 42', /42/, '42\n', '1'.repeat(21)])
     assert.throws(() => wordpressPostLock(id), /post ID/);
   assert.equal(wordpressPostLock('42').fields['data[wp-refresh-post-lock][post_id]'], '42');
+});
+
+test('both inspections explain the minimum Playwright version before navigating', async () => {
+  const context = {
+    newPage: async () => ({ setDefaultTimeout() {}, locator: () => ({}), async close() {} }),
+  };
+  await assert.rejects(inspectForm(context, origin, 'form'), /Playwright 1.34/);
+  await assert.rejects(inspectBackground(context, origin, 100), /Playwright 1.34/);
 });

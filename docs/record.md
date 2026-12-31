@@ -799,7 +799,8 @@ npx stateprint record http://localhost:8080/admin/content --run --helpers edit.m
 ```
 
 Use an `open` helper that selects the same disposable record and waits
-for the form to finish loading. For a Drupal page with node ID 1, put
+for dynamic fields. Stateprint waits for DOMContentLoaded after the helper
+returns. For a Drupal page with node ID 1, put
 this in `edit.mjs`.
 
 ```js
@@ -831,7 +832,9 @@ matches exactly one form in the main document on both visits.
 The report counts enabled, named hidden inputs associated with the form
 that match replay's ID naming rules. It omits their names and values.
 A submitted form can include other IDs such as a read-only text input.
-JSON saves do not use this form identity check. Exit 3 here reports a
+Replay compares IDs for native form submissions and certain form-scoped
+XHR saves. A fetch request or JSON save can ignore these fields.
+Exit 3 here reports a
 change on reopen, not lost data. Interrupting the inspection exits 130.
 
 In a test, use `await inspectForm(context, url, selector, { open })`
