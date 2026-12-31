@@ -79,6 +79,8 @@ If the editor sends requests before you click Save, the unreleased build on
 `main` can [inspect background activity](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#inspect-background-requests-before-editing)
 without calling your edit helper. It suggests a rule only for a recognized
 WordPress post lock. You decide which requests to exclude.
+The unreleased build can also [check for rotating hidden IDs](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#check-hidden-ids-before-saving)
+before spending a real save on a recording that may stop at replay.
 
 If your app returns HTTP 200 when it refuses an edit, [check the rejection
 against storage](https://github.com/kyungseopk1m/stateprint/blob/main/docs/record.md#identify-a-rejected-save-with-http-200).

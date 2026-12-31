@@ -15,6 +15,7 @@ import { writeSpec } from './spec-file.js';
 import {
   capture,
   inspectBackground,
+  inspectForm,
   checkSave,
   leftover,
   replay,
@@ -106,6 +107,7 @@ export async function record(args: string[]) {
     allowPositionals: true,
     options: {
       run: { type: 'boolean' },
+      'inspect-form': { type: 'string' },
       'inspect-background': { type: 'string' },
       'check-save': { type: 'boolean' },
       write: { type: 'string' },
@@ -125,7 +127,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -133,11 +135,14 @@ export async function record(args: string[]) {
     throw new Error('Use record <loopback-url> --run with disposable data.');
   if (Object.values(v).some((value) => typeof value === 'string' && !value.trim()))
     throw new Error('Options require non-empty values.');
-  const inspect = v['inspect-background'];
-  if (inspect && (!/^[1-9][0-9]*$/.test(inspect) || Number(inspect) > 60000 ||
-      v.driver || v.write || v.resume || v['draft-writes'] || v['save-recording'] ||
-      v['expect-status'] || v['settle-ms'] || v['check-save']))
-    throw new Error('Use --inspect-background with 1 to 60000 milliseconds and no edit or recording options.');
+  const duration = v['inspect-background'];
+  const form = v['inspect-form'];
+  const inspect = form || duration;
+  if (inspect && ((duration && form) || v.driver || v.write || v.resume || v['draft-writes'] ||
+      v['save-recording'] || v['expect-status'] || v['settle-ms'] || v['check-save']))
+    throw new Error('Choose one inspection with no edit or recording options.');
+  if (duration && (!/^[1-9][0-9]*$/.test(duration) || Number(duration) > 60000))
+    throw new Error('Use --inspect-background with 1 to 60000 milliseconds.');
   const check = v['check-save'];
   if (check && (!v.driver || v.write || v.resume || v['draft-writes'] || v['save-recording'] || v['expect-status']))
     throw new Error('Use --check-save with --driver and no recording or output options.');
@@ -326,9 +331,21 @@ export async function record(args: string[]) {
   try {
     signal.throwIfAborted();
     context = await newContext();
-    if (inspect) {
+    if (form) {
+      stage = 'inspect-form';
+      const report = await inspectForm(context, url, form, driver);
+      signal.throwIfAborted();
+      if (report.hiddenIds === 'changed') process.exitCode = 3;
+      if (v.json) return console.log(JSON.stringify({ status: 'observed', ...report }));
+      console.log('Hidden ID fields: ' + report.hiddenIds + ' (' + report.counts.join(' then ') + ').');
+      console.log(report.hiddenIds === 'changed'
+        ? 'Replay may block the next save. Check the record and any rotating IDs before editing.'
+        : 'This does not check what changes on submission.');
+      return;
+    }
+    if (duration) {
       stage = 'inspect-background';
-      const report = await inspectBackground(context, url, Number(inspect), driver);
+      const report = await inspectBackground(context, url, Number(duration), driver);
       signal.throwIfAborted();
       if (v.json) return console.log(JSON.stringify({ status: 'observed', ...report }));
       console.log('Write requests observed: ' + report.writes);

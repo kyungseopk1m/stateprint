@@ -787,6 +787,57 @@ still interrupt the check. The recording binds the rule by digest. Keep
 the export for resume and for the generated spec. An overly broad rule
 can hide an application write. See the [WordPress example](field-notes.md#wordpress).
 
+### Check hidden IDs before saving
+
+On `main` (unreleased), check whether reopening a form changes an ID that
+replay would compare. For example, a Drupal page editor issued a new
+`form_build_id` on each visit. Recording the edit saved the page once,
+then replay stopped at the identity check.
+
+```sh
+npx stateprint record http://localhost:8080/admin/content --run --helpers edit.mjs --storage-state login.json --inspect-form '.node-page-edit-form' --json
+```
+
+Use an `open` helper that selects the same disposable record and waits
+for the form to finish loading. For a Drupal page with node ID 1, put
+this in `edit.mjs`.
+
+```js
+export async function open(page) {
+  await page.locator('a[href*="/node/1/edit"]').first().click();
+  await page.locator('input[name="title[0][value]"]').waitFor();
+}
+```
+
+Stateprint opens two fresh pages in the same browser context, running
+`open` on each. It never calls `edit` or `read` or submits the form.
+The app and your helper can still make writes. Use a CSS selector that
+matches exactly one form in the main document on both visits.
+
+```json
+{"status":"observed","hiddenIds":"changed","counts":[2,2]}
+```
+
+- `changed` (exit 3) means the names, values or order differed, even if
+  the counts agree. Check that both visits reached the same record.
+  If an ID rotates, use a separate save check or a custom Playwright
+  test. Keep the replay identity check in place.
+- `unchanged` or `none` (exit 0) only describes those visits. For
+  example, MediaWiki kept both revision IDs on reopen and changed
+  them after a save. A script can also change the submitted fields.
+- `inconclusive` (exit 2) means the inspection could not finish.
+  Check the selector, login and readiness of the editor.
+
+The report counts enabled, named hidden inputs associated with the form
+that match replay's ID naming rules. It omits their names and values.
+A submitted form can include other IDs such as a read-only text input.
+JSON saves do not use this form identity check. Exit 3 here reports a
+change on reopen, not lost data. Interrupting the inspection exits 130.
+
+In a test, use `await inspectForm(context, url, selector, { open })`
+from `stateprint/record` for the same `hiddenIds` and `counts` fields.
+The function throws if it cannot inspect both forms.
+
 ### Inspect background requests before editing
 
 On `main` (unreleased), use a disposable editor and a trusted opener.

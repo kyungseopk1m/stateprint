@@ -92,6 +92,47 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   }
 }
 
+const idNames = [/(?:^|[.\[_-])(?:id|uuid|pk|userid)$/i, /[a-z](?:Id|ID|Uuid|UUID)$/];
+
+export async function inspectForm(
+  context: BrowserContext,
+  url: string,
+  selector: string,
+  { open }: { open?: Opener } = {},
+) {
+  const target = localUrl(url);
+  if (typeof selector !== 'string' || !selector.trim())
+    throw new RecordingError('Provide a CSS selector for one form.');
+  async function sample() {
+    const page = await visit(context, target.href, open).catch(() => {
+      throw new RecordingError('Could not open the editor for observation.');
+    });
+    try {
+      const ids = await page.evaluate(({ selector, idNames, origin }) => {
+        if (location.origin !== origin) return;
+        const forms = document.querySelectorAll(selector);
+        const form = forms[0];
+        if (forms.length !== 1 || !(form instanceof HTMLFormElement)) return;
+        const pairs: [string, string][] = [];
+        for (const input of document.querySelectorAll('input[type=hidden][name]')) {
+          if (!(input instanceof HTMLInputElement) || input.form !== form || input.matches(':disabled')) continue;
+          const key = input.name.replace(/[\[\]]+$/, '');
+          if (idNames.some(pattern => pattern.test(key))) pairs.push([input.name, input.value]);
+        }
+        return pairs;
+      }, { selector, idNames, origin: target.origin }).catch(() => undefined);
+      if (!ids) throw new RecordingError('Expected one form in the main document on each visit.');
+      return ids;
+    } finally {
+      await page.close();
+    }
+  }
+  const first = await sample();
+  const second = await sample();
+  const hiddenIds = !isDeepStrictEqual(first, second) ? 'changed' : first.length ? 'unchanged' : 'none';
+  return { hiddenIds, counts: [first.length, second.length] } as const;
+}
+
 export async function inspectBackground(
   context: BrowserContext,
   url: string,
@@ -451,8 +492,7 @@ async function formIdentity(request: Request, keys: string[], values: string[], 
         throw new RecordingError('Unexpected value in the submitted form.');
       continue;
     }
-    const key = name.replace(/[\[\]]+$/, '');
-    if (/(?:^|[.\[_-])(?:id|uuid|pk|userid)$/i.test(key) || /[a-z](?:Id|ID|Uuid|UUID)$/.test(key))
+    if (idNames.some(pattern => pattern.test(name.replace(/[\[\]]+$/, ''))))
       ids.push([name, value]);
   }
   if (!keys.every((key) => fields.some(([name]) => name === key)))
