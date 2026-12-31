@@ -60,9 +60,9 @@ Check the payload in your own fixture. A heartbeat can carry other work.
 Never exclude the entire AJAX endpoint. The rule lets the matching
 request through and does not check whether the lock was renewed.
 
-On `main` (unreleased), [inspect the idle editor](record.md#inspect-background-requests-before-editing)
+With Stateprint 0.6.0 or later, [inspect the idle editor](record.md#inspect-background-requests-before-editing)
 first. After reviewing the payload, we replaced the rule above with
-`wordpressPostLock('1')` from `stateprint/record`. Both versions counted
+`wordpressPostLock('1')` from `stateprint/record`. Both rules counted
 one refresh and two save requests during the same 11.5-second wait before
 Save. Both generated one failing regression for the same stale edit.
 The inspection takes an additional page visit. Skip it if you already

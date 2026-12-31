@@ -789,7 +789,7 @@ can hide an application write. See the [WordPress example](field-notes.md#wordpr
 
 ### Check hidden IDs before saving
 
-On `main` (unreleased), check whether reopening a form changes an ID that
+With Stateprint 0.6.0 or later, check whether reopening a form changes an ID that
 replay would compare. For example, a Drupal page editor issued a new
 `form_build_id` on each visit. Recording the edit saved the page once,
 then replay stopped at the identity check.
@@ -843,7 +843,7 @@ The function throws if it cannot inspect both forms.
 
 ### Inspect background requests before editing
 
-On `main` (unreleased), use a disposable editor and a trusted opener.
+Use Stateprint 0.6.0 or later with a disposable editor and a trusted opener.
 This separate check runs headless. It opens the page, calls the optional
 `open(page)` helper, observes the context for the specified number of
 milliseconds (1–60000) and closes the editor. It never calls `edit` or
