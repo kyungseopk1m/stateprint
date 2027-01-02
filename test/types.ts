@@ -438,6 +438,7 @@ stateprint.verify({ read: beyondLimit, compare: 'json', action() {}, expect: { s
 for (const scenario of stateprint.editCases) {
   const edit: Promise<import('stateprint').ConcurrentEditReport> = stateprint.concurrentEdit({
     scenario,
+    finalConfirmAfterMs: 2000,
     async open() { return { text: '', checked: false }; },
     inspect: editor => ({ name: editor.text, active: editor.checked }),
     async read() { return { name: 'old', active: false, id: 1 }; },
@@ -453,6 +454,12 @@ const twoFields = {
   read: () => ({ a: '', b: 1 }),
   second: { field: 'b' as const, value: 2, save() {} },
 };
+stateprint.concurrentEdit({
+  ...twoFields,
+  // @ts-expect-error Confirmation delays are numbers.
+  finalConfirmAfterMs: '2000',
+  first: { field: 'a', value: 'new', save() {} },
+});
 stateprint.concurrentEdit({
   ...twoFields,
   // @ts-expect-error Values have to match the persisted field.

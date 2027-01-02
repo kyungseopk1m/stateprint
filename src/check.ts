@@ -9,13 +9,13 @@ export interface CheckOptions {
   timeoutMs?: number;
   /** Retry delay in milliseconds. Must fit before the deadline. Defaults to 100. */
   intervalMs?: number;
-  /** Confirmation delay, off by default. For a second-save mismatch, concurrentEdit also waits for the retry window to end. */
+  /** Confirmation delay, off by default. concurrentEdit can override it for the second save with finalConfirmAfterMs. */
   confirmAfterMs?: number;
 }
 
 export type RetryOptions = Pick<CheckOptions, 'timeoutMs' | 'intervalMs' | 'confirmAfterMs'>;
 
-function milliseconds(name: keyof RetryOptions, value: number, min: number) {
+export function milliseconds(name: keyof RetryOptions | 'finalConfirmAfterMs', value: number, min: number) {
   const max = 2_147_483_647;
   if (!Number.isSafeInteger(value) || value < min || value > max)
     throw new RangeError(`${name} must be an integer from ${min} to ${max}.`);
@@ -45,6 +45,7 @@ export async function run<Report extends object>(
   { action, timeoutMs, intervalMs, confirmAfterMs }: Omit<Required<CheckOptions>, 'name'>,
   observe: (attempt: number, deadline: number) => Promise<Report>,
   matches: (report: Report) => boolean,
+  checkpointMs = 0,
 ): Promise<Report> {
   await action();
   const deadline = performance.now() + timeoutMs;
@@ -52,8 +53,17 @@ export async function run<Report extends object>(
     const report = await observe(attempt, deadline);
     if (matches(report)) {
       if (confirmAfterMs === 0) return report;
-      await wait(confirmAfterMs);
-      return { ...(await observe(attempt + 1, deadline)), firstMatchAttempt: attempt };
+      let next = attempt + 1;
+      let delay = confirmAfterMs;
+      if (checkpointMs > 0 && checkpointMs < confirmAfterMs) {
+        const due = performance.now() + confirmAfterMs;
+        await wait(checkpointMs);
+        const sample = await observe(next++, deadline);
+        if (!matches(sample)) return { ...sample, firstMatchAttempt: attempt };
+        delay = Math.ceil(due - performance.now());
+      }
+      if (delay > 0) await wait(delay);
+      return { ...(await observe(next, deadline)), firstMatchAttempt: attempt };
     }
     if (deadline - performance.now() <= intervalMs) return report;
     await wait(intervalMs);

@@ -246,6 +246,7 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   const ui = check('ui', '', [], 3);
   assert.equal(ui.readSource, 'editor');
   const editorSpec = readFileSync(join(cwd, ui.results[0].file), 'utf8');
+  assert.doesNotMatch(editorSpec, /finalConfirmAfterMs/);
   assert.match(editorSpec, /timeoutMs: 2500,\s+confirmAfterMs: 150,/);
   assert.equal(ui.candidates[0].readHint.helper, 'getProfile');
   const merged = check('merged', '', ['--infer-read'], 0);
@@ -279,11 +280,11 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   );
   assert.ok(transient.results[0].orders.every((o) => o.stale === 'inconclusive'));
   const lost = check('lost', '?full', [
-    '--infer-read', '--confirm-after-ms', '550', '--read-timeout-ms', '1200',
+    '--infer-read', '--confirm-after-ms', '100', '--final-confirm-after-ms', '550', '--read-timeout-ms', '1200',
   ], 3);
-  assert.deepEqual(lost.readTiming, { timeoutMs: 1200, confirmAfterMs: 550 });
+  assert.deepEqual(lost.readTiming, { timeoutMs: 1200, confirmAfterMs: 100, finalConfirmAfterMs: 550 });
   const regression = readFileSync(join(cwd, lost.results[0].file), 'utf8');
-  assert.match(regression, /timeoutMs: 1200,\s+confirmAfterMs: 550,/);
+  assert.match(regression, /timeoutMs: 1200,\s+confirmAfterMs: 100,\s+finalConfirmAfterMs: 550,/);
   assert.deepEqual(
     readdirSync(cwd)
       .filter((f) => f.includes('.stateprint.'))
@@ -307,6 +308,19 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
     old.issues.map((i) => i.reason),
     ['MISSING_STATEPRINT', 'MISSING_STATEPRINT'],
   );
+
+  writeFileSync(
+    join(local, 'index.js'),
+    `exports.storedPairReader = () => () => ({});
+    exports.stateprint = {
+      concurrentEdit() {
+        throw new TypeError('Expected only these keys: scenario, open, inspect, read, first, second, close, timeoutMs, intervalMs, confirmAfterMs.');
+      },
+    };`,
+  );
+  const outdated = check('outdated', '', args, 2);
+  assert.deepEqual(outdated.issues.map(i => i.reason), ['MISSING_STATEPRINT', 'MISSING_STATEPRINT']);
+  assert.ok(outdated.results[0].orders.every(o => o.stale === 'not-run'));
 
   writeFileSync(
     join(local, 'index.js'),

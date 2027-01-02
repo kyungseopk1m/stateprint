@@ -166,18 +166,23 @@ both modes can mean that the setup or a single save is already broken.
   another matching read after a delay. Only persisted reads after writes
   are retried. See [timing](guide.md#timing-and-failures).
 
-With `confirmAfterMs` set above zero, a mismatch after the second save also
-gets one more read after that delay. This applies even if the polling window
-has expired or the mismatch first appeared during confirmation. If the two
-snapshots differ, the check stops with `UNSTABLE_RESULT`. It never repeats a
-save. A recovery after the last read can still look like an overwrite.
+On `main` (unreleased), use `finalConfirmAfterMs` to override the second
+save's confirmation delay, regardless of which field was saved first.
+Omit it to keep using `confirmAfterMs` for both saves. Unlike the CLI,
+the API defaults to no confirmation.
 
-On `main` (unreleased), that last mismatch check also waits until the
-second save's retry window ends. For example, if both values match at
-first but one reverts after 800 ms, a 2.5-second retry window prevents
-a second observation at 1.6 seconds from prematurely confirming a loss.
-The check reads again at or after 2.5 seconds. Two matching reads still
-finish without waiting for the full retry window.
+For example, with `confirmAfterMs: 500` and `finalConfirmAfterMs: 2000`,
+the first save gets a check at 500 ms. The second gets checks at 500 ms
+and two seconds from its first match. A slow intermediate read counts
+toward that time. A shorter override replaces the earlier delay. Zero
+disables confirmation for that save. Each read counts toward `attempts`.
+
+With confirmation enabled, a final mismatch on the second save gets one
+more read after the second delay and the retry window have both elapsed.
+For example, a mismatch at 800 ms with an 800 ms delay and a 2.5-second
+retry window gets its follow-up at or after 2.5 seconds. A changed
+snapshot stops the check with `UNSTABLE_RESULT`. No save is repeated.
+A recovery after the last read can still look like an overwrite.
 
 Allow time for both saves and the final read in your test runner. If you
 set `timeoutMs` to the entire Playwright test timeout, Playwright can end

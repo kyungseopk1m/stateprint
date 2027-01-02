@@ -1,23 +1,32 @@
 import type TS from 'typescript';
 
 export const editorTiming = { timeoutMs: 2500, confirmAfterMs: 150 };
-export const defaultReadTiming = { timeoutMs: 2500, confirmAfterMs: 1250 };
+export const defaultReadTiming = { timeoutMs: 2500, confirmAfterMs: 1250, finalConfirmAfterMs: 2000 };
 
-export function readTiming(timeout?: string, confirmation?: string) {
+export function readTiming(timeout?: string, confirmation?: string, final?: string) {
   function parse(flag: string, raw: string | undefined, fallback: number) {
     if (raw === undefined) return fallback;
     if (!/^[1-9]\d*$/.test(raw) || Number(raw) > 2_147_483_647)
       throw new Error(flag + ' must be an integer from 1 to 2147483647.');
     return Number(raw);
   }
+  const confirmAfterMs = parse('--confirm-after-ms', confirmation, defaultReadTiming.confirmAfterMs);
   return {
     timeoutMs: parse('--read-timeout-ms', timeout, defaultReadTiming.timeoutMs),
-    confirmAfterMs: parse('--confirm-after-ms', confirmation, defaultReadTiming.confirmAfterMs),
+    confirmAfterMs,
+    finalConfirmAfterMs: parse(
+      '--final-confirm-after-ms',
+      final,
+      confirmation === undefined ? defaultReadTiming.finalConfirmAfterMs : confirmAfterMs,
+    ),
   };
 }
 
-export function describeTiming({ timeoutMs, confirmAfterMs }: typeof defaultReadTiming) {
-  return `Storage retries: ${timeoutMs} ms per save. Confirmation: ${confirmAfterMs} ms.`;
+export function describeTiming({ timeoutMs, confirmAfterMs, finalConfirmAfterMs }: typeof defaultReadTiming) {
+  const last = finalConfirmAfterMs > confirmAfterMs
+    ? `${confirmAfterMs} and ${finalConfirmAfterMs}`
+    : String(finalConfirmAfterMs);
+  return `Storage retries: ${timeoutMs} ms per save. Confirmation: ${confirmAfterMs} ms after save 1, ${last} ms after save 2.`;
 }
 
 export interface ReadHelper {

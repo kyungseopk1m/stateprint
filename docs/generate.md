@@ -57,6 +57,19 @@ data from forms. Use synthetic inputs only.
 npx playwright test profile.stateprint.spec.ts --workers=1
 ```
 
+To run the four scenarios faster without shortening any checks, first
+verify that every test creates a separate record and cleans up only
+that record. When fixtures, sessions and setup can run concurrently,
+let Playwright schedule the tests in parallel.
+
+```sh
+npx playwright test profile.stateprint.spec.ts --fully-parallel --workers=2
+```
+
+Keep one worker for shared setup. Parallel execution can run
+`beforeAll` and `afterAll` more than once. A serial control still has
+to pass before its stale case can establish a regression.
+
 ## Verify storage with a read helper
 
 On `main` (unreleased), the generated tests can use an existing read-only
@@ -100,16 +113,20 @@ editor with the baseline and poll storage after each save. A wrong ID,
 a failed read or an editor mismatch fails the test without establishing
 an overwrite. Use `--ready` when either input loads late.
 
-By default, retries stop after 2.5 seconds per save and a match gets a
-second read 1.25 seconds later. If a background job can undo a successful
-save after 1.5 seconds, increase the confirmation delay. A longer retry window alone
-won't help once the values match.
+By default, storage retries stop after 2.5 seconds per save. After a
+match, the generated test checks again at 1.25 seconds. After the second
+save it also checks at two seconds, when a background job might have
+undone the first edit. Both times are measured from the match.
+
+To watch for a rollback three seconds after the second save, extend only
+the final check. A longer retry window alone won't help once values match.
 
 ```sh
-npx stateprint generate tests/profile.spec.ts --infer-read --confirm-after-ms 2000 --write
+npx stateprint generate tests/profile.spec.ts --infer-read --final-confirm-after-ms 3500 --write
 ```
 
-Both commands accept [storage timing options](explore.md#storage-timing).
+See [storage timing](explore.md#storage-timing) to adjust both delays.
+Regenerate existing tests to use the new defaults.
 
 Check the serial control before investigating an `OVERWRITTEN` result.
 A cached API or a later rollback can still mislead the check.

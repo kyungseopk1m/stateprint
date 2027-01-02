@@ -35,26 +35,39 @@ and reasons for skipping tests. Look for an edit like the
 
 ## Storage timing
 
-On `main` (unreleased), `explore` and `generate` accept two timing options
-with `--infer-read` or `--read-helper`. Use positive whole milliseconds.
-Saved tests keep both settings. Check `readTiming` in the JSON report
-from `explore --json`.
+On `main` (unreleased), `explore` and `generate` accept timing options
+with `--infer-read` or `--read-helper`. Saved tests keep the settings.
+Check `readTiming` in the JSON report from `explore --json`.
 
-- Increase `--read-timeout-ms` (default 2500) if a write takes time to
-  appear. It limits retries after a mismatch, without cancelling a read
-  already in progress.
-- Increase `--confirm-after-ms` (default 1250) if a value appears immediately
-  but might revert. Each match gets another read after this delay. A final
-  mismatch on the second save also needs a stable follow-up read. On
-  `main`, that last read waits for both the delay and the retry window
-  to expire, even when the first read matched.
+| After storage first matches | First save | Second save |
+| --- | --- | --- |
+| Default rechecks | 1.25 s | 1.25 s and 2 s |
+| `--confirm-after-ms 500` | 0.5 s | 0.5 s |
+| `--confirm-after-ms 500 --final-confirm-after-ms 2000` | 0.5 s | 0.5 s and 2 s |
 
-For two immediate matches the default adds 2.5 seconds to a storage check.
-A shorter delay speeds up passing tests but can miss a later rollback.
+The second save is where a stale tab can undo an earlier edit. The
+defaults allow extra time for this without delaying the first save by
+the same amount. The two-second delay includes the earlier check.
+For immediate matches, budget about 3.25 seconds per scenario for
+confirmation, plus the time needed to edit and read.
+
+Use positive whole milliseconds. Pick the setting that fits the app.
+
+- `--read-timeout-ms` (default 2500) limits retries while a write has yet
+  to appear. It does not cancel a read in progress.
+- `--confirm-after-ms` sets the delay for both saves. Shorten it only
+  when you know how long the first save takes to settle.
+- `--final-confirm-after-ms` overrides the second delay. If longer, it
+  keeps the earlier check too. If shorter, it replaces that check.
 
 ```sh
-npx stateprint explore tests/profile.spec.ts --infer-read --read-timeout-ms 4000 --confirm-after-ms 2000 --run --write
+npx stateprint explore tests/profile.spec.ts --infer-read --confirm-after-ms 500 --final-confirm-after-ms 2000 --run --write
 ```
+
+A mismatch on the second save needs a stable follow-up read. That read
+waits for both the final delay after the mismatch and the retry window
+to expire. A recovery gives `UNSTABLE_RESULT` and no regression for
+that order.
 
 These checks sample storage. Changes between reads or after the last
 read can go unnoticed. Allow enough time in the Playwright test timeout
@@ -90,8 +103,8 @@ skipped, so prepare any dependent setup first.
    and the second change is present. The probe reads again to confirm
    the mismatch. A changed result is inconclusive
    (`UNSTABLE_RESULT`) and produces no regression for that order. If both
-   edits initially survive and the next read shows a loss, a third read
-   must confirm it.
+   edits initially survive and a later read shows a loss, one more
+   read must confirm it.
    With `--write`, each affected pair gets
    one sibling file such as `tests/profile.1-2.stateprint.spec.ts`. Existing
    files are never replaced. A later interrupted run can leave earlier results.
@@ -452,6 +465,8 @@ are source line numbers. Within each pair, `first: 0` means the earlier input
 was saved first and `first: 1` means the later one was saved first. Check
 `orders` and `issues` for partial results. A loss in the serial control also
 needs investigation, but it cannot establish a stale-only regression.
+If `issues[].reason` is `MISSING_STATEPRINT`, the test project may be
+missing Stateprint or using an older build without the selected options.
 If `issues[].reason` is `UNCONFIRMED_OVERWRITE`, the local library reported
 a loss without confirming it. Check that the CLI and the test project's
 Stateprint dependency use the same build.

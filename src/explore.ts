@@ -373,6 +373,8 @@ export async function explore(input: string, options: Flags) {
       for (const c of candidates)
         for (const warning of c.warnings) console.log('Line ' + c.line + ': ' + warning);
       for (const issue of issues) console.log(issue.stage + ': ' + issue.reason);
+      if (issues.some(issue => issue.reason === 'MISSING_STATEPRINT'))
+        console.log('Install the same Stateprint build in the test project as the CLI.');
       if (baseline !== 'not-run') console.log('Original: ' + baseline + ' ' + observation);
       for (const pair of results) {
         for (const o of pair.orders)

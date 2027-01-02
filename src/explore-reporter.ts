@@ -52,13 +52,14 @@ class ExploreReporter {
       };
     }
     const message = result.error?.message ?? '';
+    const oldOptions = 'Expected only these keys: scenario, open, inspect, read, first, second, close, timeoutMs, intervalMs, confirmAfterMs.';
     this.reason =
       message.match(
         /\b(READ_FAILED|READ_ID_MISMATCH|READ_FIELD_MISMATCH|ALREADY_MATCHED|EDITOR_MISMATCH|FIRST_SAVE_MISMATCH|SECOND_SAVE_MISMATCH|UNSTABLE_RESULT|UNCONFIRMED_OVERWRITE)\b/,
       )?.[1] ??
       (/Use --ready/.test(message)
         ? 'NEEDS_READY'
-        : /Missing stateprint\.(?:concurrentEdit|storedPairReader)|Cannot find (?:module|package) ['"]stateprint/.test(
+        : message.includes(oldOptions) || /Missing stateprint\.(?:concurrentEdit|storedPairReader)|Cannot find (?:module|package) ['"]stateprint/.test(
               message,
             )
           ? 'MISSING_STATEPRINT'

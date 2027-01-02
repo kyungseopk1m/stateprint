@@ -141,7 +141,9 @@ test('preview never evaluates the spec and opt-in never falls back or picks a di
     assert.equal(r.status, 0, r.stderr);
     const data = JSON.parse(r.stdout);
     assert.equal(data.readSource, flags.length ? 'helper' : 'editor');
-    assert.deepEqual(data.readTiming, flags.length ? { timeoutMs: 2500, confirmAfterMs: 1250 } : undefined);
+    assert.deepEqual(data.readTiming, flags.length
+      ? { timeoutMs: 2500, confirmAfterMs: 1250, finalConfirmAfterMs: 2000 }
+      : undefined);
     assert.deepEqual(data.candidates[0].readHint, expected);
     assert.doesNotMatch(r.stdout + r.stderr, /local-only|side effect|Kyoto/);
   }
@@ -312,13 +314,17 @@ test('generate previews a reader without executing it and requires a complete ma
     assert.match(rejected.stderr, /--confirm-after-ms must be an integer/);
   }
   assert.match(run('--infer-read', '--read-timeout-ms', '0').stderr, /--read-timeout-ms must/);
-  const manual = run('--read-helper', 'api.getUser', '--read-fields', 'a,b', '--read-timeout-ms', '4000');
+  assert.match(run('--final-confirm-after-ms', '500').stderr, /requires --infer-read or --read-helper/);
+  assert.match(run('--infer-read', '--final-confirm-after-ms', '0').stderr, /--final-confirm-after-ms must/);
+  const manual = run('--read-helper', 'api.getUser', '--read-fields', 'a,b',
+    '--read-timeout-ms', '4000', '--final-confirm-after-ms', '3000');
   assert.equal(manual.status, 0, manual.stderr);
-  assert.match(manual.stderr, /4000 ms per save.*1250 ms/);
+  assert.match(manual.stderr, /4000 ms per save.*1250 ms.*1250 and 3000 ms/);
   const written = run('--infer-read', '--confirm-after-ms', '800', '--write');
   assert.equal(written.status, 0, written.stderr);
   assert.equal(readFileSync(file, 'utf8'), original);
   const spec = readFileSync(join(dir, 'edit.stateprint.spec.ts'), 'utf8');
+  assert.doesNotMatch(spec, /finalConfirmAfterMs/);
   assert.match(spec, /timeoutMs: 2500,\s+confirmAfterMs: 800,/);
   assert.match(spec, /spReader\(\(\) => api.getUser\(request, user.id\)/);
   assert.match(spec, /fields: \["data.title","data.city"\]/);

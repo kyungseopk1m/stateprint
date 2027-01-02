@@ -918,6 +918,9 @@ function exploreBody(
   reader?: ReadHelper,
   timing = reader ? defaultReadTiming : editorTiming,
 ) {
+  const finalDelay = 'finalConfirmAfterMs' in timing && timing.finalConfirmAfterMs !== timing.confirmAfterMs
+    ? `\n          finalConfirmAfterMs: ${timing.finalConfirmAfterMs},`
+    : '';
   let read = `async () => {
             const tab = await spOpen();
             try { return await spInspect(tab); }
@@ -974,7 +977,7 @@ function exploreBody(
           second: { field: 'field2', value: spChanges[1], fill: (tab = page) => spFill(tab, 1), save: spSave },
           close: async (tab = page) => { if (tab !== spOriginal) await tab.close(); },
           timeoutMs: ${timing.timeoutMs},
-          confirmAfterMs: ${timing.confirmAfterMs},
+          confirmAfterMs: ${timing.confirmAfterMs},${finalDelay}
         });
         ${marker('preserved')}
       }${

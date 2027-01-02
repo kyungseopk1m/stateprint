@@ -1,4 +1,4 @@
-import { retryOptions, run, wait, type Awaitable, type RetryOptions } from './check.js';
+import { milliseconds, retryOptions, run, wait, type Awaitable, type RetryOptions } from './check.js';
 import type { FieldValue } from './update.js';
 
 export const editCases = Object.freeze([
@@ -26,6 +26,8 @@ interface Edit<Editor, Row, K extends keyof Row> {
 interface EditorCheck<Editor, Row> extends RetryOptions {
   /** Each case needs a fresh record. The suffix selects the first writer. */
   scenario: EditCase;
+  /** Final delay after the second save matches. A shorter positive confirmAfterMs adds an earlier read. */
+  finalConfirmAfterMs?: number;
   /** Return a fresh editor after the record has loaded. Polling applies only to read(). */
   open: () => Awaitable<Editor>;
   /** Independently read the persisted fields. */
@@ -176,6 +178,7 @@ export async function concurrentEdit<
     'timeoutMs',
     'intervalMs',
     'confirmAfterMs',
+    'finalConfirmAfterMs',
   ]);
   const { scenario, open, read, close } = check;
   const bindings = text ? textFields(check.first, check.second, check.save) : check;
@@ -190,6 +193,8 @@ export async function concurrentEdit<
   )
     throw new TypeError('Provide open and read functions, plus inspect or a shared save function.');
   const timing = retryOptions(check);
+  const { finalConfirmAfterMs = timing.confirmAfterMs } = check;
+  milliseconds('finalConfirmAfterMs', finalConfirmAfterMs, 0);
   function edit<K extends Key<Row>>(input: Edit<Editor, Row, K>) {
     if (input && Object.hasOwn(input, 'input'))
       throw new TypeError('Use input with a shared save function instead of inspect.');
@@ -251,19 +256,21 @@ export async function concurrentEdit<
       const visible: Pair = stale && index === 1 ? [before[0], b.value] : expected;
       await loaded(editor, visible, 'filled');
     }
+    const confirmAfterMs = index === 0 ? timing.confirmAfterMs : finalConfirmAfterMs;
     const result = await run(
-      { ...timing, action: async () => change.write(editor) },
+      { ...timing, confirmAfterMs, action: async () => change.write(editor) },
       async (attempts, deadline) => {
         const actual = pair(await read(), `read() after save ${index + 1}`);
         return { attempts, deadline, actual, fields: differences(actual, expected) };
       },
       (result) => !result.fields.length,
+      timing.confirmAfterMs,
     );
     if (result.fields.length) {
-      const confirm = index === 1 && timing.confirmAfterMs > 0;
+      const confirm = index === 1 && confirmAfterMs > 0;
       if (confirm) {
         const remaining = Math.ceil(result.deadline - performance.now());
-        await wait(Math.max(timing.confirmAfterMs, remaining));
+        await wait(Math.max(confirmAfterMs, remaining));
         const next = pair(await read(), 'read() during confirmation');
         const changed = differences(next, result.actual);
         if (changed.length)

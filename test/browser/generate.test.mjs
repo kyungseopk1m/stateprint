@@ -218,7 +218,7 @@ test('generated storage checks detect writes hidden by a cached editor', t => {
         const data = await (await request.get(server.baseURL + '/profile')).json();
         if ('${mode}' === 'stored' && server.writes.length === 2) {
           firstRead ??= performance.now();
-          if (performance.now() - firstRead < 1000)
+          if (performance.now() - firstRead < 1600)
             return { id: 1, data: { name: 'Sam', city: 'Oslo' } };
         }
         return { id: 1, data };

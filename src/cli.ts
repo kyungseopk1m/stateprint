@@ -34,7 +34,9 @@ Verify storage with a read-only helper
   --read-args <names>     Comma-separated arguments (default page, or none)
   --read-id <path=name>   Match the returned record ID to a setup value
   --read-timeout-ms <ms>  Retry mismatches after each save (default ${defaultReadTiming.timeoutMs})
-  --confirm-after-ms <ms> Recheck storage after a delay (default ${defaultReadTiming.confirmAfterMs})`;
+  --confirm-after-ms <ms> Set both delays (default first ${defaultReadTiming.confirmAfterMs})
+  --final-confirm-after-ms <ms>
+                          Override the second delay (default ${defaultReadTiming.finalConfirmAfterMs})`;
 
 const generateHelp = `Usage: stateprint generate <file.spec.ts> [options]
 
@@ -104,6 +106,7 @@ async function main() {
       ...exploreOptions,
       'read-timeout-ms': { type: 'string' },
       'confirm-after-ms': { type: 'string' },
+      'final-confirm-after-ms': { type: 'string' },
       'infer-read': { type: 'boolean' },
       'read-helper': { type: 'string' },
       'read-fields': { type: 'string' },
@@ -140,10 +143,11 @@ async function main() {
   if (reader && values['infer-read'])
     throw new Error('Choose --infer-read or --read-helper.');
   const storage = reader || values['infer-read'];
-  if (!storage && (values['read-timeout-ms'] || values['confirm-after-ms']))
+  const finalDelay = values['final-confirm-after-ms'];
+  if (!storage && (values['read-timeout-ms'] || values['confirm-after-ms'] || finalDelay))
     throw new Error('Storage timing requires --infer-read or --read-helper.');
   const timing = storage
-    ? { readTiming: readTiming(values['read-timeout-ms'], values['confirm-after-ms']) }
+    ? { readTiming: readTiming(values['read-timeout-ms'], values['confirm-after-ms'], finalDelay) }
     : {};
   if (command === 'explore') {
     if (values.write && !values.run) throw new Error('Explore needs --run to use --write.');

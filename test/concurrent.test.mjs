@@ -100,6 +100,10 @@ test('preconditions reject bad input, reused editors and unchanged targets befor
     [{ intervalMs: -1 }, RangeError],
     [{ intervalMs: 0 }, RangeError],
     [{ confirmAfterMs: 0.5 }, RangeError],
+    [{ finalConfirmAfterMs: -1 }, RangeError],
+    [{ finalConfirmAfterMs: 0.1 }, RangeError],
+    [{ finalConfirmAfterMs: 2_147_483_648 }, RangeError],
+    [{ finalConfirmAfterMs: null }, RangeError],
     [{ close: false }, TypeError],
     [{ read: () => ({ active: true }) }, TypeError],
     [{ read: () => ({ active: false, text: NaN }) }, TypeError],
@@ -164,6 +168,66 @@ test('polls only persisted reads and confirms each write once', async () => {
   });
   assert.deepEqual(report.attempts, [3, 2]);
   assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
+});
+
+test('confirmation delays follow the save order in both directions', async () => {
+  for (const scenario of stateprint.editCases) {
+    for (const [first, final, attempts] of [[0, 1, [1, 2]], [1, 0, [2, 1]], [1, 2, [2, 3]], [2, 1, [2, 2]]]) {
+      const { check, events } = fixture(scenario);
+      const report = await run({ ...check, confirmAfterMs: first, finalConfirmAfterMs: final });
+      assert.deepEqual(report.attempts, attempts);
+      assert.equal(events.filter(e => e === 'text' || e === 'active').length, 2);
+    }
+  }
+});
+
+test('the final deadline includes the time spent on the intermediate read', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (resume, delay) => {
+    now += delay;
+    queueMicrotask(resume);
+  });
+  for (const latency of [0, 400, 900]) {
+    const { check, row } = fixture('serial:first');
+    const reads = [];
+    now = 0;
+    await run({
+      ...check,
+      confirmAfterMs: 1250,
+      finalConfirmAfterMs: 2000,
+      read() {
+        reads.push(now);
+        if (reads.length === 5) now += latency;
+        return row;
+      },
+    });
+    assert.deepEqual(reads, [0, 0, 1250, 1250, 2500, Math.max(3250, 2500 + latency)]);
+  }
+});
+
+test('an extended final delay retains the earlier check for a temporary rollback', async () => {
+  const { check, row, events } = fixture('stale:first');
+  let reads = 0;
+  await assert.rejects(run({
+    ...check,
+    confirmAfterMs: 1,
+    finalConfirmAfterMs: 10,
+    read: () => ++reads === 5 ? { ...row, text: 'private-old' } : row,
+  }), { code: 'UNSTABLE_RESULT', phase: 'confirmation' });
+  assert.equal(reads, 6);
+  assert.equal(events.filter(e => e === 'text' || e === 'active').length, 2);
+});
+
+test('a final-only check requires a second observation before confirming a loss', async () => {
+  const { check, row } = fixture('stale:first');
+  let reads = 0;
+  await assert.rejects(run({
+    ...check,
+    finalConfirmAfterMs: 1,
+    read: () => ++reads === 4 ? { ...row, text: 'private-old' } : row,
+  }), { code: 'UNSTABLE_RESULT', phase: 'confirmation' });
+  assert.equal(reads, 5);
 });
 
 test('split input catches a refresh during typing before submitting a stale form', async () => {
