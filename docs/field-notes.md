@@ -194,3 +194,18 @@ field from `edition` to `_edition` while changing its value. The post
 saved, but the protected key change and value did not persist. We
 checked the same post and metadata row after the multipart submission.
 Renaming the key to `editionnext` saved both groups.
+
+On WordPress 7.2 we also interrupted the post request in two ways using
+Playwright on a disposable site. In both runs the editor skipped the
+metadata request. We compared the same four columns in MariaDB twice.
+
+| Interruption | Title and body | Custom key and value |
+| --- | --- | --- |
+| Before reaching WordPress | Both initial | Both initial |
+| After WordPress returned 200, before the editor received it | Both at target | Both initial |
+
+Both runs returned `MISSING_WRITE` (exit 2). The development version
+[shows these observations](record.md#read-the-effect-report) without
+claiming why a request was missing. With both requests intact, WordPress
+trimmed trailing spaces from the title but preserved them in a custom
+field value. Only the title case returned `UNEXPECTED_CHANGE`.

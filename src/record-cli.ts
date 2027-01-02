@@ -391,6 +391,14 @@ export async function record(args: string[]) {
       if (v.json) return console.log(JSON.stringify(result));
       if (result.status === 'inconclusive') {
         console.log('Inconclusive: ' + result.reason);
+        if (result.evidence) {
+          console.log('Stored fields after the edit (cause unconfirmed):');
+          for (const [i, effect] of result.evidence.entries()) {
+            const receipt = effect.request === 'not-observed' ? 'request not observed'
+              : effect.httpStatus === null ? 'no response' : 'HTTP ' + effect.httpStatus;
+            console.log('  Effect ' + (i + 1) + ' (' + receipt + '): ' + effect.fields.join(', '));
+          }
+        }
         if (result.reason === 'INVALID_SAVE_CHECK')
           console.log('Provide a record ID, identify and at least two effects with distinct fields.');
         console.log(result.editStarted

@@ -23,9 +23,15 @@ type Effect = {
   fields: ('saved' | 'unchanged' | 'already-matched')[];
 };
 
+type Observation = {
+  request: 'observed' | 'not-observed';
+  httpStatus: number | null;
+  fields: ('target' | 'initial' | 'already-matched' | 'other')[];
+};
+
 export type SaveReport =
   | { status: Outcome; effects: Effect[] }
-  | { status: 'inconclusive'; reason: string; editStarted: boolean };
+  | { status: 'inconclusive'; reason: string; editStarted: boolean; evidence?: Observation[] };
 
 class InvalidRead extends Error {}
 
@@ -137,26 +143,35 @@ export async function inspectSave(
       if (requests.length === count && (receipts.size === entries.length || now >= deadline)) break;
     }
     if (!receipts.size) return inconclusive('NO_MATCHING_WRITE');
-    if (receipts.size !== entries.length) return inconclusive('MISSING_WRITE');
     const after = await read();
     await page.close();
     await wait(delay);
     if (!isDeepStrictEqual(after, await read()) || requests.length !== count)
       return inconclusive('UNSTABLE_RESULT');
-    const results: Effect[] = [];
-    for (const [i, [name]] of entries.entries()) {
-      const states: Effect['fields'] = [];
-      for (const [j, actual] of after[i]!.entries()) {
+    const evidence = entries.map(([name], i): Observation => ({
+      request: receipts.has(name) ? 'observed' : 'not-observed',
+      httpStatus: receipts.get(name) ?? null,
+      fields: after[i]!.map((actual, j) => {
         const initial = before[i]![j];
         const target = wanted[i]![j];
-        if (actual === initial) states.push(initial === target ? 'already-matched' : 'unchanged');
-        else if (actual === target) states.push('saved');
-        else return inconclusive('UNEXPECTED_CHANGE');
+        if (actual === initial) return initial === target ? 'already-matched' : 'initial';
+        return actual === target ? 'target' : 'other';
+      }),
+    }));
+    const results: Effect[] = [];
+    if (receipts.size !== entries.length)
+      return { status: 'inconclusive', reason: 'MISSING_WRITE', editStarted, evidence };
+    for (const effect of evidence) {
+      const fields: Effect['fields'] = [];
+      for (const field of effect.fields) {
+        if (field === 'other')
+          return { status: 'inconclusive', reason: 'UNEXPECTED_CHANGE', editStarted, evidence };
+        fields.push(field === 'target' ? 'saved' : field === 'initial' ? 'unchanged' : field);
       }
       results.push({
-        status: outcome(states.includes('saved'), states.includes('unchanged')),
-        httpStatus: receipts.get(name) ?? null,
-        fields: states,
+        status: outcome(fields.includes('saved'), fields.includes('unchanged')),
+        httpStatus: effect.httpStatus,
+        fields,
       });
     }
     const states = results.flatMap(result => result.fields);

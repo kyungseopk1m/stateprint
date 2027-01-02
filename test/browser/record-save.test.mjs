@@ -20,6 +20,10 @@ async function fixture(t) {
     }
     requests.push(req.url);
     if (req.url === '/details') Object.assign(row, changes, { parent: row.parent });
+    if (req.url === '/disconnect') {
+      row.title = changes.title;
+      return res.destroy();
+    }
     if (req.url === '/move') row.parent = changes.parent;
     if (req.url === '/slow') {
       row.parent = changes.parent;
@@ -45,7 +49,7 @@ async function fixture(t) {
       identify(req) {
         const path = new URL(req.url()).pathname;
         if (path === '/lookup') return null;
-        if (['/details', '/title', '/skip'].includes(path)) return 'details';
+        if (['/details', '/title', '/skip', '/disconnect'].includes(path)) return 'details';
         if (['/move', '/refuse', '/fail', '/slow'].includes(path)) return 'move';
       },
     },
@@ -83,7 +87,47 @@ test('checks each stored effect once, independent of request order and HTTP succ
   assert.equal((await run(['/skip', '/refuse'])).status, 'not-saved');
   assert.equal((await run(['/title', '/move'])).effects[0].status, 'partial-save');
   assert.equal((await run(['/details', '/fail'])).effects[1].httpStatus, 503);
-  assert.equal((await run(['/details'])).reason, 'MISSING_WRITE');
+});
+
+test('reports stable observations without attributing a missing request or an unexpected value', async t => {
+  const { run, row, requests, driver } = await fixture(t);
+  driver.saveCheck.effects.details.title = 'first';
+  const read = () => requests.length ? { ...row, notes: 'normalized' } : row;
+  assert.deepEqual(await run(['/move'], { read }), {
+    status: 'inconclusive', reason: 'MISSING_WRITE', editStarted: true,
+    evidence: [
+      { request: 'not-observed', httpStatus: null, fields: ['already-matched', 'other'] },
+      { request: 'observed', httpStatus: 200, fields: ['target'] },
+    ],
+  });
+  assert.deepEqual(await run(['/skip', '/fail'], { read }), {
+    status: 'inconclusive', reason: 'UNEXPECTED_CHANGE', editStarted: true,
+    evidence: [
+      { request: 'observed', httpStatus: 200, fields: ['already-matched', 'other'] },
+      { request: 'observed', httpStatus: 503, fields: ['initial'] },
+    ],
+  });
+  let reads = 0;
+  const unstable = () => ++reads === 4 ? { ...row, parent: 7 } : row;
+  assert.deepEqual(await run(['/details'], { read: unstable }), {
+    status: 'inconclusive', reason: 'UNSTABLE_RESULT', editStarted: true,
+  });
+});
+
+test('distinguishes a lost response from an unobserved request', async t => {
+  const { run, row, requests } = await fixture(t);
+  const edit = page => page.evaluate(() => fetch('/disconnect', { method: 'POST' }).catch(() => null));
+  assert.deepEqual(await run([], { edit }), {
+    status: 'inconclusive', reason: 'MISSING_WRITE', editStarted: true,
+    evidence: [
+      { request: 'observed', httpStatus: null, fields: ['target', 'initial'] },
+      { request: 'not-observed', httpStatus: null, fields: ['initial'] },
+    ],
+  });
+  const read = () => requests.length ? { ...row, id: 4 } : row;
+  assert.deepEqual(await run(['/details'], { read }), {
+    status: 'inconclusive', reason: 'READ_ID_MISMATCH', editStarted: true,
+  });
 });
 
 test('stops before a wrong target or a redundant effect and excludes existing matches', async t => {
@@ -124,21 +168,26 @@ test('checks a single edit from a driver without generating a replay', async t =
   const { url, requests } = await fixture(t);
   const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, 'driver.mjs'), `
+  const source = includeSecond => `
 let saved = false;
 export const saveCheck = {
   id: 'private',
   effects: { one: { name: 'after' }, two: { moved: true } },
-  identify: request => request.url().endsWith('details') ? 'one' : 'two',
+  identify: request => request.url().endsWith('refuse') ? 'two' : 'one',
 };
 export const read = () => ({ id: 'private', name: saved ? 'after' : 'before', moved: false });
 export async function edit(page) {
   await page.evaluate(async () => {
-    await fetch('/details', {method:'POST'});
-    await fetch('/refuse', {method:'POST'});
+    if (${includeSecond}) {
+      await fetch('/details', {method:'POST'});
+      await fetch('/refuse', {method:'POST'});
+    } else {
+      await fetch('/disconnect', {method:'POST'}).catch(() => null);
+    }
   });
   saved = true;
-}`);
+}`;
+  writeFileSync(join(cwd, 'driver.mjs'), source(true));
   const cli = (...args) => new Promise(resolveRun => {
     execFile(process.execPath, [resolve('dist/cli.js'), 'record', url, '--run', '--driver', 'driver.mjs', ...args],
       { cwd }, (error, stdout, stderr) => resolveRun({ code: error?.code ?? 0, stdout, stderr }));
@@ -155,6 +204,11 @@ export async function edit(page) {
   assert.equal(text.code, 3);
   assert.match(text.stdout, /partial-save.*Effect 1 .*saved.*Effect 2 .*unchanged/s);
   assert.doesNotMatch(text.stdout, /private|after|before|moved/);
+  writeFileSync(join(cwd, 'driver.mjs'), source(false));
+  const missing = await cli('--check-save');
+  assert.equal(missing.code, 2);
+  assert.match(missing.stdout, /MISSING_WRITE.*Effect 1 \(no response\): target.*Effect 2 \(request not observed\): initial/s);
+  assert.doesNotMatch(missing.stdout, /private|moved|partial-save/);
   writeFileSync(join(cwd, 'driver.mjs'), `
 export const saveCheck = {
   id: 3, effects: { one: { name: 'after' }, two: { moved: true } }, identify: () => null,

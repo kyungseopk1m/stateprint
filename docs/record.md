@@ -717,8 +717,10 @@ If the details were saved and the move was refused, the result can be:
 Effects and fields follow JavaScript object key order in the configuration,
 regardless of network order. Reports omit field values and response bodies.
 A request that failed without a response has a null HTTP status.
-If any expected request was never observed, Stateprint stops with
-`MISSING_WRITE` or `NO_MATCHING_WRITE` instead of inferring a failed save.
+If no request matched, Stateprint returns `NO_MATCHING_WRITE`. If some
+matched, it checks storage again. A failed read, changed record ID or
+unstable result takes precedence over `MISSING_WRITE` and suppresses
+field observations.
 HTTP success alone says nothing about which values persisted.
 
 | Status | Exit | Observed result |
@@ -734,6 +736,24 @@ An inconclusive report includes `reason` and `editStarted`. If
 after `EDIT_FAILED`. An interrupt during `check-save` also reports
 `editStarted`. A false value means Stateprint did not call
 `edit`. It cannot undo changes made by your setup or read helper.
+
+For `MISSING_WRITE` and `UNEXPECTED_CHANGE`, the development version also
+returns `evidence` when at least one request matched and two final reads
+agreed. For example, a server can store a post even if the response is
+lost and the editor never sends the metadata request:
+
+```text
+Inconclusive: MISSING_WRITE
+Stored fields after the edit (cause unconfirmed):
+  Effect 1 (no response): target, target
+  Effect 2 (request not observed): initial, initial
+```
+
+Each entry has `request` (`observed` or `not-observed`), `httpStatus`
+and `fields`. A field can match its target (`target`), retain its original
+value (`initial`), match both (`already-matched`) or match neither (`other`).
+For example, a server may trim trailing spaces. These observations cannot
+establish which request changed a field. The exit code stays 2.
 
 A field already at its target is marked `already-matched` and contributes
 no evidence of a save. Unexpected values, an ID mismatch, duplicate or
