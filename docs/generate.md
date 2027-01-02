@@ -96,11 +96,21 @@ helper. Review the helper before running the spec. It may run many times.
 Neither mode falls back to the editor if the requested read fails.
 
 The tests use [concurrentEdit](concurrent-edit.md). They compare the
-editor with the baseline, poll storage after each save and check the
-second result again after 150 ms. A wrong ID, a failed read or an
-editor mismatch fails the test without establishing an overwrite.
-Use `--ready` when either input loads late. The storage check polls for
-up to 2.5 seconds per save. A slower write can exceed this window.
+editor with the baseline and poll storage after each save. A wrong ID,
+a failed read or an editor mismatch fails the test without establishing
+an overwrite. Use `--ready` when either input loads late.
+
+By default, retries stop after 2.5 seconds per save and a match gets a
+second read 150 ms later. If a background job can undo a successful save
+after 500 ms, increase the confirmation delay. A longer retry window alone
+won't help once the values match.
+
+```sh
+npx stateprint generate tests/profile.spec.ts --infer-read --confirm-after-ms 800 --write
+```
+
+Both commands accept [storage timing options](explore.md#storage-timing).
+
 Check the serial control before investigating an `OVERWRITTEN` result.
 A cached API or a later rollback can still mislead the check.
 [Compare both modes on WordPress](field-notes.md#when-the-editor-shows-a-cached-value).

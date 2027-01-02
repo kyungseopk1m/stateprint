@@ -33,6 +33,29 @@ and reasons for skipping tests. Look for an edit like the
   cannot roll back data. Check your configuration, environment, authentication
   and any external services first. Stop other test watchers.
 
+## Storage timing
+
+On `main` (unreleased), `explore` and `generate` accept two timing options
+with `--infer-read` or `--read-helper`. Use positive whole milliseconds.
+Saved tests keep both settings. Check `readTiming` in the JSON report
+from `explore --json`.
+
+- Increase `--read-timeout-ms` (default 2500) if a write takes time to
+  appear. It limits retries after a mismatch, without cancelling a read
+  already in progress.
+- Increase `--confirm-after-ms` (default 150) if a value appears immediately
+  but might revert. Each match gets another read after this delay. A final
+  mismatch on the second save also needs a stable follow-up read.
+
+```sh
+npx stateprint explore tests/profile.spec.ts --infer-read --read-timeout-ms 4000 --confirm-after-ms 800 --run --write
+```
+
+These checks sample storage. Changes between reads or after the last
+read can go unnoticed. Allow enough time in the Playwright test timeout
+for both saves, retries and confirmation reads. During `explore --run`,
+each Playwright process also has a three-minute limit, including startup.
+
 ## Run one test
 
 From the directory where you normally run Playwright:
@@ -59,7 +82,7 @@ skipped, so prepare any dependent setup first.
    first save. Verify the second editor still has the earlier values. Check
    the saved result with the same reader. Repeat in reverse order.
 4. Keep a regression only when the first change reverts to its original value
-   and the second change is present. The probe waits 150 ms and reads
+   and the second change is present. By default the probe waits 150 ms and reads
    again to confirm the mismatch. A changed result is inconclusive
    (`UNSTABLE_RESULT`) and produces no regression for that order. If both
    edits initially survive and the next read shows a loss, a third read
@@ -457,8 +480,8 @@ conflict policy. Whole-form replacement may be intentional.
   Without it, an entirely empty or unchecked pair gets a brief wait and may
   yield `NEEDS_READY`. An editor can also show partial defaults while loading.
   Use `--reopen "Edit profile"` only for a button that safely opens the form.
-- Fresh tabs observe the UI, including caches and session state. The check
-  polls after writes for up to 2.5 seconds. It waits another 150 ms before
+- Fresh tabs observe the UI, including caches and session state. By default,
+  the check polls for up to 2.5 seconds and waits another 150 ms before
   confirming a match or rechecking a final mismatch. Changes after the
   last read can go unnoticed. The check cannot simulate separate users.
   For more complex page objects, rich text, autosave, or more complex reads,

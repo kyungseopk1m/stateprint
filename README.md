@@ -111,7 +111,9 @@ Keep the original test.
 
 On `main` (unreleased), [reuse an API assertion](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md#verify-storage-with-a-read-helper)
 with `generate --infer-read` to check stored values when the editor can
-show cached data.
+show cached data. If background work can undo a save, [set the confirmation
+delay](https://github.com/kyungseopk1m/stateprint/blob/main/docs/explore.md#storage-timing)
+to cover that work.
 
 [Supported patterns, cleanup and interpreting failures](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md)
 

@@ -1,7 +1,7 @@
 import { splitInputs } from './edit-helper.js';
 import { editorCalls, factoryImport, type EditorPlan } from './editor.js';
 import { findReadAssertion, inferReader } from './infer-reader.js';
-import { validateReader, type ReadHelper } from './read-helper.js';
+import { defaultReadTiming, describeTiming, validateReader, type ReadHelper } from './read-helper.js';
 import type TS from 'typescript';
 
 function compiler(): typeof TS {
@@ -36,6 +36,7 @@ export type Options = {
   editHelper?: string;
   dependency?: { source: string; specifier: string };
   reader?: ReadHelper;
+  readTiming?: typeof defaultReadTiming;
   editLine?: number;
   reopenHelper?: string;
   ready?: string;
@@ -650,6 +651,7 @@ export function generate(
     validateReader(ts, options.reader, fn, plan.prefix, plan.edits.length);
     if (!options.explore) {
       warn?.('Storage checks use your read helper. Verify it is read-only and returns fresh data.');
+      warn?.(describeTiming(options.readTiming ?? defaultReadTiming));
       probe = {
         indices: [0, 1],
         cases: [0, 1].flatMap(first => [false, true].map(stale => ({ first, stale }))),
@@ -743,7 +745,7 @@ export function generate(
 function render(
   header: string,
   plan: Pair,
-  { reopen, ready, reader, runtime }: Options,
+  { reopen, ready, reader, readTiming, runtime }: Options,
   probe?: Probe,
 ) {
   const readiness = ready
@@ -807,7 +809,7 @@ function render(
       };
       const spOpen = async () => spVisit(await page.context().newPage());
 `;
-  if (probe) return common + exploreBody(plan, probe, !!ready, reader);
+  if (probe) return common + exploreBody(plan, probe, !!ready, reader, readTiming);
   return (
     common +
     `      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
@@ -899,7 +901,13 @@ function render(
   );
 }
 
-function exploreBody(plan: Pair, probe: Probe, ready: boolean, reader?: ReadHelper) {
+function exploreBody(
+  plan: Pair,
+  probe: Probe,
+  ready: boolean,
+  reader?: ReadHelper,
+  timing = defaultReadTiming,
+) {
   let read = `async () => {
             const tab = await spOpen();
             try { return await spInspect(tab); }
@@ -955,8 +963,8 @@ function exploreBody(plan: Pair, probe: Probe, ready: boolean, reader?: ReadHelp
           first: { field: 'field1', value: spChanges[0], fill: (tab = page) => spFill(tab, 0), save: spSave },
           second: { field: 'field2', value: spChanges[1], fill: (tab = page) => spFill(tab, 1), save: spSave },
           close: async (tab = page) => { if (tab !== spOriginal) await tab.close(); },
-          timeoutMs: 2500,
-          confirmAfterMs: 150,
+          timeoutMs: ${timing.timeoutMs},
+          confirmAfterMs: ${timing.confirmAfterMs},
         });
         ${marker('preserved')}
       }${

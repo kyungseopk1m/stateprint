@@ -162,17 +162,21 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
       `import { test, expect } from 'playwright/test';
       import { startProfile } from '../examples/playwright/profile.mjs';
       let server;
-      test.beforeEach(async () => { server = await startProfile(); });
+      let delayed, firstReadAt;
+      test.beforeEach(async () => {
+        firstReadAt = undefined;
+        server = await startProfile();
+      });
       test.afterEach(async () => { server.close(); });
-      let delayed, firstRead = true;
       async function getProfile(request, url) {
         if ('${name}' === 'unavailable') throw new Error('private endpoint details');
         const response = await request.get(url + '/profile');
         expect(response.ok()).toBe(true);
         const data = await response.json();
-        if ('${name}' === 'lost' && server.writes.length === 2 && firstRead) {
-          firstRead = false;
-          return { id: 'same', data: { ...data, name: 'Sam' } };
+        if ('${name}' === 'lost' && server.writes.length === 2) {
+          firstReadAt ??= performance.now();
+          if (performance.now() - firstReadAt < 350)
+            return { id: 'same', data: { ...data, name: 'Sam' } };
         }
         if (delayed) {
           expect(data).toEqual({ name: 'Sam', city: 'Oslo' });
@@ -272,7 +276,12 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
     ['UNSTABLE_RESULT', 'UNSTABLE_RESULT'],
   );
   assert.ok(transient.results[0].orders.every((o) => o.stale === 'inconclusive'));
-  const lost = check('lost', '?full', ['--infer-read'], 3);
+  const lost = check('lost', '?full', [
+    '--infer-read', '--confirm-after-ms', '550', '--read-timeout-ms', '1200',
+  ], 3);
+  assert.deepEqual(lost.readTiming, { timeoutMs: 1200, confirmAfterMs: 550 });
+  const regression = readFileSync(join(cwd, lost.results[0].file), 'utf8');
+  assert.match(regression, /timeoutMs: 1200,\s+confirmAfterMs: 550,/);
   assert.deepEqual(
     readdirSync(cwd)
       .filter((f) => f.includes('.stateprint.'))

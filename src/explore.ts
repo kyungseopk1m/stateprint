@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { ReadAssertion } from './infer-reader.js';
-import type { ReadHelper } from './read-helper.js';
+import { describeTiming, type ReadHelper } from './read-helper.js';
 import { generate, syntax, titles, type Hint, type Options } from './generate.js';
 
 type Flags = Options & {
@@ -315,6 +315,7 @@ export async function explore(input: string, options: Flags) {
           trace,
           dom,
           readSource,
+          readTiming: options.readTiming,
           candidates,
           baseline,
           observation,
@@ -324,6 +325,7 @@ export async function explore(input: string, options: Flags) {
       );
     else {
       console.log('Read source: ' + readSource);
+      if (options.readTiming) console.log(describeTiming(options.readTiming));
       if (dom) console.log('DOM request: ' + dom);
       if (trace) console.log('Observed input lines: ' + trace.fields.join(', '));
       for (const c of candidates)

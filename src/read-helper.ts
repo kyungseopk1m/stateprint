@@ -1,5 +1,24 @@
 import type TS from 'typescript';
 
+export const defaultReadTiming = { timeoutMs: 2500, confirmAfterMs: 150 };
+
+export function readTiming(timeout?: string, confirmation?: string) {
+  function parse(flag: string, raw: string | undefined, fallback: number) {
+    if (raw === undefined) return fallback;
+    if (!/^[1-9]\d*$/.test(raw) || Number(raw) > 2_147_483_647)
+      throw new Error(flag + ' must be an integer from 1 to 2147483647.');
+    return Number(raw);
+  }
+  return {
+    timeoutMs: parse('--read-timeout-ms', timeout, defaultReadTiming.timeoutMs),
+    confirmAfterMs: parse('--confirm-after-ms', confirmation, defaultReadTiming.confirmAfterMs),
+  };
+}
+
+export function describeTiming({ timeoutMs, confirmAfterMs }: typeof defaultReadTiming) {
+  return `Storage retries: ${timeoutMs} ms per save. Confirmation: ${confirmAfterMs} ms.`;
+}
+
 export interface ReadHelper {
   helper: string;
   args: string[];

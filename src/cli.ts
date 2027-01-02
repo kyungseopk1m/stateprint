@@ -31,7 +31,9 @@ Verify storage with a read-only helper
   --read-helper <name>    Read stored values (requires --read-fields)
   --read-fields <paths>   Comma-separated result paths in input order
   --read-args <names>     Comma-separated arguments (default page, or none)
-  --read-id <path=name>   Match the returned record ID to a setup value`;
+  --read-id <path=name>   Match the returned record ID to a setup value
+  --read-timeout-ms <ms>  Retry mismatches after each save (default 2500)
+  --confirm-after-ms <ms> Recheck storage after a delay (default 150)`;
 
 const generateHelp = `Usage: stateprint generate <file.spec.ts> [options]
 
@@ -99,6 +101,8 @@ async function main() {
     allowPositionals: true,
     options: {
       ...exploreOptions,
+      'read-timeout-ms': { type: 'string' },
+      'confirm-after-ms': { type: 'string' },
       'infer-read': { type: 'boolean' },
       'read-helper': { type: 'string' },
       'read-fields': { type: 'string' },
@@ -126,7 +130,7 @@ async function main() {
   const dest = specPath(input);
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
-  const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
+  const { readOptions, readTiming } = require('./read-helper.js') as typeof import('./read-helper.js');
   const reader = readOptions(
     values['read-helper'],
     values['read-fields'],
@@ -134,7 +138,13 @@ async function main() {
     values['read-id'],
   );
   if (reader && values['infer-read'])
-    throw new Error('Choose --infer-read or explicit --read-* options.');
+    throw new Error('Choose --infer-read or --read-helper.');
+  const storage = reader || values['infer-read'];
+  if (!storage && (values['read-timeout-ms'] || values['confirm-after-ms']))
+    throw new Error('Storage timing requires --infer-read or --read-helper.');
+  const timing = storage
+    ? { readTiming: readTiming(values['read-timeout-ms'], values['confirm-after-ms']) }
+    : {};
   if (command === 'explore') {
     if (values.write && !values.run) throw new Error('Explore needs --run to use --write.');
     if (values.run && values['dry-run']) throw new Error('Choose --dry-run or --run.');
@@ -181,6 +191,7 @@ async function main() {
       ...(editHelper ? { editHelper } : {}),
       ...(binding ? { pageObject: binding } : {}),
       ...(values['infer-read'] ? { inferRead: true } : {}),
+      ...timing,
       ...(reader ? { reader } : {}),
       ...values,
       ...(line ? { editLine: Number(line) } : {}),
@@ -192,6 +203,7 @@ async function main() {
   const { generate } = require('./generate.js') as typeof import('./generate.js');
   const out = generate(readFileSync(input, 'utf8'), {
     ...values,
+    ...timing,
     ...(reader ? { reader } : {}),
     ...(values['infer-read'] ? { inferRead: true } : {}),
   }, console.error);
