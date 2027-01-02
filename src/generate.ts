@@ -798,27 +798,38 @@ function render(
   return (
     common +
     `      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
-        let tab = await spOpen();
+        const initial = await spOpen();
+        let tab = initial;
         let opened = Date.now();
-        let savedButDifferent = false;
+        let finished = false;
         try {
           await expect.poll(async () => {
-            savedButDifferent = false;
-            const values = await spRead(tab);
-            if (values.every((v, i) => v === expected[i])) return true;
-            savedButDifferent = values[index] === spChanges[index];
-            if (!savedButDifferent && Date.now() - opened >= 1000) {
-              await tab.close();
-              tab = await spOpen();
-              opened = Date.now();
+            const samples = [await spRead(tab)];
+            if (tab !== initial && !initial.isClosed()) {
+              const counts = await Promise.all(spFields(initial).map(field => field.count()));
+              if (counts.every(count => count === 1)) samples.push(await spRead(initial));
             }
-            return false;
-          }, { message: 'Save not observed. Check editor re-entry, conflicts or delayed persistence.' }).toBe(true);
-        } catch (error) {
-          if (!savedButDifferent) throw error;
-          throw new Error(first ? 'First save changed other fields' : 'Both independent edits should persist');
+            if (samples.some(pair => pair.every((v, i) => v === expected[i]))) return 'saved';
+            const result = !samples.some(pair => pair[index] === spChanges[index])
+              ? 'Save not observed. Check editor re-entry, conflicts or delayed persistence.'
+              : first ? 'First save changed other fields' : 'Both independent edits should persist';
+            if (!finished && Date.now() - opened >= (tab === initial ? 1000 : 2000)) {
+              const next = await spOpen();
+              if (finished) {
+                await next.close();
+              } else {
+                const previous = tab;
+                tab = next;
+                opened = Date.now();
+                if (previous !== initial) await previous.close();
+              }
+            }
+            return result;
+          }, { message: 'Check saved values in a fresh editor. Verify re-entry and loading.' }).toBe('saved');
         } finally {
-          await tab.close();
+          finished = true;
+          await initial.close();
+          if (tab !== initial) await tab.close();
         }
       };
       try {

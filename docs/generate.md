@@ -138,8 +138,15 @@ through a wizard, submits a form or selects a different record on refresh.
 
 For each field order, the serial control opens the second editor after
 the first save. The stale case opens it beforehand. The check reads fresh
-tabs after both writes. These are observations of the UI in a shared
-browser context. Verify persistence separately if caching matters.
+tabs after both writes. In the development version, if the fields still
+differ after a second, the check opens another tab within Playwright's
+assertion timeout. It keeps checking the original verification tab for
+late-loading fields and also reads the new tab. The expected pair must
+appear together in one tab. Neither save is repeated.
+This allows an editor that loads a snapshot of the record to catch up.
+The failure message reflects the last completed comparison. These are
+observations of the UI in a shared browser context. Verify persistence
+separately if caching matters.
 
 Only investigate a possible overwrite when the serial control passes,
 the second save is visible and the final preservation assertion fails.
