@@ -261,6 +261,29 @@ test('rechecks a loss first seen after both changes appeared to persist', async 
   }
 });
 
+test('a short confirmation delay cannot declare a loss before storage recovers', async () => {
+  const { check, row, events } = fixture('stale:first');
+  let reads = 0;
+  let secondSave;
+  await assert.rejects(
+    run({
+      ...check,
+      timeoutMs: 200,
+      confirmAfterMs: 5,
+      read() {
+        reads++;
+        if (reads === 4) secondSave = performance.now();
+        if (reads === 5 || (reads === 6 && performance.now() - secondSave < 150))
+          return { ...row, text: 'private-old' };
+        return row;
+      },
+    }),
+    { code: 'UNSTABLE_RESULT', phase: 'confirmation' },
+  );
+  assert.equal(reads, 6);
+  assert.equal(events.filter((e) => e === 'text' || e === 'active').length, 2);
+});
+
 test('propagates a failed loss confirmation without repeating either save', async () => {
   const { check, row, events } = fixture('stale:first', true);
   let reads = 0;

@@ -1,6 +1,7 @@
 import type TS from 'typescript';
 
-export const defaultReadTiming = { timeoutMs: 2500, confirmAfterMs: 150 };
+export const editorTiming = { timeoutMs: 2500, confirmAfterMs: 150 };
+export const defaultReadTiming = { timeoutMs: 2500, confirmAfterMs: 1250 };
 
 export function readTiming(timeout?: string, confirmation?: string) {
   function parse(flag: string, raw: string | undefined, fallback: number) {

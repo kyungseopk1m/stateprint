@@ -245,6 +245,8 @@ test('a stale form snapshot cannot replace the selected API read', (t) => {
   ];
   const ui = check('ui', '', [], 3);
   assert.equal(ui.readSource, 'editor');
+  const editorSpec = readFileSync(join(cwd, ui.results[0].file), 'utf8');
+  assert.match(editorSpec, /timeoutMs: 2500,\s+confirmAfterMs: 150,/);
   assert.equal(ui.candidates[0].readHint.helper, 'getProfile');
   const merged = check('merged', '', ['--infer-read'], 0);
   assert.equal(merged.readSource, 'helper');

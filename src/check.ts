@@ -9,7 +9,7 @@ export interface CheckOptions {
   timeoutMs?: number;
   /** Retry delay in milliseconds. Must fit before the deadline. Defaults to 100. */
   intervalMs?: number;
-  /** Delay before confirming a match. concurrentEdit also rechecks final mismatches. Off by default. */
+  /** Confirmation delay, off by default. For a second-save mismatch, concurrentEdit also waits for the retry window to end. */
   confirmAfterMs?: number;
 }
 
@@ -43,17 +43,17 @@ export function wait(ms: number) {
 
 export async function run<Report extends object>(
   { action, timeoutMs, intervalMs, confirmAfterMs }: Omit<Required<CheckOptions>, 'name'>,
-  observe: (attempt: number) => Promise<Report>,
+  observe: (attempt: number, deadline: number) => Promise<Report>,
   matches: (report: Report) => boolean,
 ): Promise<Report> {
   await action();
   const deadline = performance.now() + timeoutMs;
   for (let attempt = 1; ; attempt++) {
-    const report = await observe(attempt);
+    const report = await observe(attempt, deadline);
     if (matches(report)) {
       if (confirmAfterMs === 0) return report;
       await wait(confirmAfterMs);
-      return { ...(await observe(attempt + 1)), firstMatchAttempt: attempt };
+      return { ...(await observe(attempt + 1, deadline)), firstMatchAttempt: attempt };
     }
     if (deadline - performance.now() <= intervalMs) return report;
     await wait(intervalMs);

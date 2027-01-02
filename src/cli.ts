@@ -2,6 +2,7 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { defaultReadTiming, readOptions, readTiming } from './read-helper.js';
 import { specPath, writeSpec } from './spec-file.js';
 
 const help = `Usage: stateprint <command> [options]
@@ -32,8 +33,8 @@ Verify storage with a read-only helper
   --read-fields <paths>   Comma-separated result paths in input order
   --read-args <names>     Comma-separated arguments (default page, or none)
   --read-id <path=name>   Match the returned record ID to a setup value
-  --read-timeout-ms <ms>  Retry mismatches after each save (default 2500)
-  --confirm-after-ms <ms> Recheck storage after a delay (default 150)`;
+  --read-timeout-ms <ms>  Retry mismatches after each save (default ${defaultReadTiming.timeoutMs})
+  --confirm-after-ms <ms> Recheck storage after a delay (default ${defaultReadTiming.confirmAfterMs})`;
 
 const generateHelp = `Usage: stateprint generate <file.spec.ts> [options]
 
@@ -130,7 +131,6 @@ async function main() {
   const dest = specPath(input);
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
-  const { readOptions, readTiming } = require('./read-helper.js') as typeof import('./read-helper.js');
   const reader = readOptions(
     values['read-helper'],
     values['read-fields'],

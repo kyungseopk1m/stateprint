@@ -141,7 +141,7 @@ test('preview never evaluates the spec and opt-in never falls back or picks a di
     assert.equal(r.status, 0, r.stderr);
     const data = JSON.parse(r.stdout);
     assert.equal(data.readSource, flags.length ? 'helper' : 'editor');
-    assert.deepEqual(data.readTiming, flags.length ? { timeoutMs: 2500, confirmAfterMs: 150 } : undefined);
+    assert.deepEqual(data.readTiming, flags.length ? { timeoutMs: 2500, confirmAfterMs: 1250 } : undefined);
     assert.deepEqual(data.candidates[0].readHint, expected);
     assert.doesNotMatch(r.stdout + r.stderr, /local-only|side effect|Kyoto/);
   }
@@ -314,7 +314,7 @@ test('generate previews a reader without executing it and requires a complete ma
   assert.match(run('--infer-read', '--read-timeout-ms', '0').stderr, /--read-timeout-ms must/);
   const manual = run('--read-helper', 'api.getUser', '--read-fields', 'a,b', '--read-timeout-ms', '4000');
   assert.equal(manual.status, 0, manual.stderr);
-  assert.match(manual.stderr, /4000 ms per save.*150 ms/);
+  assert.match(manual.stderr, /4000 ms per save.*1250 ms/);
   const written = run('--infer-read', '--confirm-after-ms', '800', '--write');
   assert.equal(written.status, 0, written.stderr);
   assert.equal(readFileSync(file, 'utf8'), original);

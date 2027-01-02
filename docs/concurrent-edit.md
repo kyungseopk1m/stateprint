@@ -172,6 +172,17 @@ has expired or the mismatch first appeared during confirmation. If the two
 snapshots differ, the check stops with `UNSTABLE_RESULT`. It never repeats a
 save. A recovery after the last read can still look like an overwrite.
 
+On `main` (unreleased), that last mismatch check also waits until the
+second save's retry window ends. For example, if both values match at
+first but one reverts after 800 ms, a 2.5-second retry window prevents
+a second observation at 1.6 seconds from prematurely confirming a loss.
+The check reads again at or after 2.5 seconds. Two matching reads still
+finish without waiting for the full retry window.
+
+Allow time for both saves and the final read in your test runner. If you
+set `timeoutMs` to the entire Playwright test timeout, Playwright can end
+the test before Stateprint can confirm a loss.
+
 ## Check for refreshes during input
 
 A combined save helper can re-fetch data as the user types. The stale check

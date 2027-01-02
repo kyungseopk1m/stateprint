@@ -253,16 +253,17 @@ export async function concurrentEdit<
     }
     const result = await run(
       { ...timing, action: async () => change.write(editor) },
-      async (attempts) => {
+      async (attempts, deadline) => {
         const actual = pair(await read(), `read() after save ${index + 1}`);
-        return { attempts, actual, fields: differences(actual, expected) };
+        return { attempts, deadline, actual, fields: differences(actual, expected) };
       },
       (result) => !result.fields.length,
     );
     if (result.fields.length) {
       const confirm = index === 1 && timing.confirmAfterMs > 0;
       if (confirm) {
-        await wait(timing.confirmAfterMs);
+        const remaining = Math.ceil(result.deadline - performance.now());
+        await wait(Math.max(timing.confirmAfterMs, remaining));
         const next = pair(await read(), 'read() during confirmation');
         const changed = differences(next, result.actual);
         if (changed.length)

@@ -101,12 +101,12 @@ a failed read or an editor mismatch fails the test without establishing
 an overwrite. Use `--ready` when either input loads late.
 
 By default, retries stop after 2.5 seconds per save and a match gets a
-second read 150 ms later. If a background job can undo a successful save
-after 500 ms, increase the confirmation delay. A longer retry window alone
+second read 1.25 seconds later. If a background job can undo a successful
+save after 1.5 seconds, increase the confirmation delay. A longer retry window alone
 won't help once the values match.
 
 ```sh
-npx stateprint generate tests/profile.spec.ts --infer-read --confirm-after-ms 800 --write
+npx stateprint generate tests/profile.spec.ts --infer-read --confirm-after-ms 2000 --write
 ```
 
 Both commands accept [storage timing options](explore.md#storage-timing).

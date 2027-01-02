@@ -1,7 +1,13 @@
 import { splitInputs } from './edit-helper.js';
 import { editorCalls, factoryImport, type EditorPlan } from './editor.js';
 import { findReadAssertion, inferReader } from './infer-reader.js';
-import { defaultReadTiming, describeTiming, validateReader, type ReadHelper } from './read-helper.js';
+import {
+  defaultReadTiming,
+  describeTiming,
+  editorTiming,
+  validateReader,
+  type ReadHelper,
+} from './read-helper.js';
 import type TS from 'typescript';
 
 function compiler(): typeof TS {
@@ -906,7 +912,7 @@ function exploreBody(
   probe: Probe,
   ready: boolean,
   reader?: ReadHelper,
-  timing = defaultReadTiming,
+  timing = reader ? defaultReadTiming : editorTiming,
 ) {
   let read = `async () => {
             const tab = await spOpen();

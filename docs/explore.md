@@ -43,12 +43,17 @@ from `explore --json`.
 - Increase `--read-timeout-ms` (default 2500) if a write takes time to
   appear. It limits retries after a mismatch, without cancelling a read
   already in progress.
-- Increase `--confirm-after-ms` (default 150) if a value appears immediately
+- Increase `--confirm-after-ms` (default 1250) if a value appears immediately
   but might revert. Each match gets another read after this delay. A final
-  mismatch on the second save also needs a stable follow-up read.
+  mismatch on the second save also needs a stable follow-up read. On
+  `main`, that last read waits for both the delay and the retry window
+  to expire, even when the first read matched.
+
+For two immediate matches the default adds 2.5 seconds to a storage check.
+A shorter delay speeds up passing tests but can miss a later rollback.
 
 ```sh
-npx stateprint explore tests/profile.spec.ts --infer-read --read-timeout-ms 4000 --confirm-after-ms 800 --run --write
+npx stateprint explore tests/profile.spec.ts --infer-read --read-timeout-ms 4000 --confirm-after-ms 2000 --run --write
 ```
 
 These checks sample storage. Changes between reads or after the last
@@ -82,8 +87,8 @@ skipped, so prepare any dependent setup first.
    first save. Verify the second editor still has the earlier values. Check
    the saved result with the same reader. Repeat in reverse order.
 4. Keep a regression only when the first change reverts to its original value
-   and the second change is present. By default the probe waits 150 ms and reads
-   again to confirm the mismatch. A changed result is inconclusive
+   and the second change is present. The probe reads again to confirm
+   the mismatch. A changed result is inconclusive
    (`UNSTABLE_RESULT`) and produces no regression for that order. If both
    edits initially survive and the next read shows a loss, a third read
    must confirm it.
@@ -480,9 +485,11 @@ conflict policy. Whole-form replacement may be intentional.
   Without it, an entirely empty or unchecked pair gets a brief wait and may
   yield `NEEDS_READY`. An editor can also show partial defaults while loading.
   Use `--reopen "Edit profile"` only for a button that safely opens the form.
-- Fresh tabs observe the UI, including caches and session state. By default,
-  the check polls for up to 2.5 seconds and waits another 150 ms before
-  confirming a match or rechecking a final mismatch. Changes after the
-  last read can go unnoticed. The check cannot simulate separate users.
+- Fresh tabs observe the UI, including caches and session state. Editor
+  checks use a 2.5-second retry window and a 150 ms confirmation delay.
+  [Storage checks](#storage-timing) use a longer delay by default. In both
+  modes on `main`, confirming a final mismatch also waits for the retry
+  window to end. Changes after the last read can go unnoticed. The check
+  cannot simulate separate users.
   For more complex page objects, rich text, autosave, or more complex reads,
   use [concurrentEdit](concurrent-edit.md) directly.

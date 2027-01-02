@@ -186,8 +186,9 @@ test('generated storage checks detect writes hidden by a cached editor', t => {
     const file = mode + '.spec.js';
     writeFileSync(join(cwd, file), `import { test, expect } from 'playwright/test';
       import { startProfile } from '../examples/playwright/profile.mjs';
-      let server;
+      let server, firstRead;
       test.beforeEach(async ({ context }) => {
+        firstRead = undefined;
         server = await startProfile('${mode}' === 'preserved' ? 'save' : 'full');
         await context.route(server.baseURL + '/', async route => {
           const response = await route.fetch();
@@ -203,6 +204,11 @@ test('generated storage checks detect writes hidden by a cached editor', t => {
       });
       async function readProfile(request) {
         const data = await (await request.get(server.baseURL + '/profile')).json();
+        if ('${mode}' === 'stored' && server.writes.length === 2) {
+          firstRead ??= performance.now();
+          if (performance.now() - firstRead < 1000)
+            return { id: 1, data: { name: 'Sam', city: 'Oslo' } };
+        }
         return { id: 1, data };
       }
       test('profile', async ({ page, request }) => {
@@ -234,7 +240,7 @@ test('generated storage checks detect writes hidden by a cached editor', t => {
       assert.equal(spec.ok, !wrong && !lost, suite.file + ' ' + spec.title);
       if (!spec.ok) {
         assert.equal(result.errors.length, 1);
-        assert.match(result.error.message, wrong ? /READ_ID_MISMATCH/ : /OVERWRITTEN/);
+        assert.match(result.error.message, wrong ? /READ_ID_MISMATCH/ : /OVERWRITTEN \(confirmation\)/);
       }
     }
   }
