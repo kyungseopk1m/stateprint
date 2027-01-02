@@ -128,10 +128,12 @@ test('fresh tabs wait for a delayed text and checkbox pair and refuse radio grou
       await page.getByLabel('Notify').uncheck();
       await triggerAutosave(page);
     });`;
-  const delayed = spec.replace(
-    'localStorage.profile = JSON.stringify(latest);',
-    'setTimeout(() => localStorage.profile = JSON.stringify(latest), 1500);',
-  );
+  const delayed = spec
+    .replace('}, 300);', '}, record[0] === "Sam" && record[1] ? 1800 : 300);')
+    .replace(
+      'localStorage.profile = JSON.stringify(latest);',
+      'setTimeout(() => localStorage.profile = JSON.stringify(latest), localStorage.profile ? 2400 : 1500);',
+    );
   writeFileSync(join(dir, 'hydration.spec.js'), generate(delayed, {}));
   const empty = spec.replace("fill('Sam')", "fill('')");
   writeFileSync(join(dir, 'empty.spec.js'), generate(empty, {}));

@@ -814,6 +814,7 @@ function render(
         const initial = await spOpen();
         let tab = initial;
         let opened = Date.now();
+        let refreshAfter = 2000;
         let finished = false;
         let loading = false;
         let visit = Promise.resolve();
@@ -834,8 +835,11 @@ function render(
               result = !samples.some(pair => pair[index] === spChanges[index]) ? missing
                 : first ? 'First save changed other fields' : 'Both independent edits should persist';
             }
-            if (!finished && !loading && Date.now() - opened >= (tab === initial ? 1000 : 2000)) {
-              if (tab !== initial) await tab.close();
+            if (!finished && !loading && Date.now() - opened >= (tab === initial ? 1500 : refreshAfter)) {
+              if (tab !== initial) {
+                await tab.close();
+                refreshAfter *= 2;
+              }
               tab = await page.context().newPage();
               if (finished) await tab.close();
               else {
@@ -849,7 +853,10 @@ function render(
               }
             }
             return result;
-          }, { message: 'Check saved values in a fresh editor. Verify re-entry and loading.' }).toBe('saved');
+          }, {
+            intervals: [100, 250],
+            message: 'Check saved values in a fresh editor. Verify re-entry and loading.',
+          }).toBe('saved');
         } finally {
           finished = true;
           await initial.close();
