@@ -415,8 +415,12 @@ Share only the resulting `stateprint-report.html` in the working directory.
 Move a previous report first. The reporter fails the run if it cannot create
 a new file, even if the test has already saved changes. The table shows
 each attempt, save order, retry number and Playwright status.
-It recognizes exact overwrite and HTTP conflict messages
-from generated tests. Other failures keep their status without error details.
+It recognizes exact overwrite and HTTP conflict messages from generated
+tests. On `main` (unreleased), it also distinguishes first and second
+save mismatches and suggests what to check. A mismatch alone does not
+prove a lost update or a rejection. Unrecognized failures keep their
+status without error details. The heading shows the overall Playwright
+result, which can pass after a failed attempt if retries are enabled.
 Other test names appear as “Other test”.
 
 This reporter omits input values, paths, steps, attachments and logs. It
