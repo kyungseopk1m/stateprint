@@ -24,7 +24,14 @@ const specOptions = `  --title <text>    Select one exact test title
   --reopen <text>   Click this exact button on each new tab, including reads
   --cleanup <name>  Retain one awaited cleanup helper after the click
   --dry-run         Check eligibility without writing
-  -h, --help        Show this help`;
+  -h, --help        Show this help
+
+Verify storage with a read-only helper
+  --infer-read            Reuse a supported API assertion after review
+  --read-helper <name>    Read stored values (requires --read-fields)
+  --read-fields <paths>   Comma-separated result paths in input order
+  --read-args <names>     Comma-separated arguments (default page, or none)
+  --read-id <path=name>   Match the returned record ID to a setup value`;
 
 const generateHelp = `Usage: stateprint generate <file.spec.ts> [options]
 
@@ -56,11 +63,6 @@ Reuse existing helpers
   --helper-file <path>    Read an imported sibling file with --edit-helper
   --page-object <pair>    Bind a fixture with name=factory or name=new:Class
   --reopen-helper <name>  Repeat an open or show helper on fresh navigation
-  --infer-read            Use the suggested API read after review
-  --read-helper <name>    Read stored values (requires --read-fields)
-  --read-fields <paths>   Comma-separated result paths in input order
-  --read-args <names>     Comma-separated arguments (default page, or none)
-  --read-id <path=name>   Match the returned record ID to a setup value
 
 Select and prepare tests
 ${specOptions}`;
@@ -70,11 +72,6 @@ const exploreOptions = {
   'helper-file': { type: 'string' },
   'edit-helper': { type: 'string' },
   'page-object': { type: 'string' },
-  'infer-read': { type: 'boolean' },
-  'read-helper': { type: 'string' },
-  'read-fields': { type: 'string' },
-  'read-args': { type: 'string' },
-  'read-id': { type: 'string' },
   'reopen-helper': { type: 'string' },
   dom: { type: 'boolean' },
   runtime: { type: 'boolean' },
@@ -102,6 +99,11 @@ async function main() {
     allowPositionals: true,
     options: {
       ...exploreOptions,
+      'infer-read': { type: 'boolean' },
+      'read-helper': { type: 'string' },
+      'read-fields': { type: 'string' },
+      'read-args': { type: 'string' },
+      'read-id': { type: 'string' },
       title: { type: 'string' },
       save: { type: 'string' },
       ready: { type: 'string' },
@@ -124,6 +126,15 @@ async function main() {
   const dest = specPath(input);
   if (Object.values(values).some((v) => v === ''))
     throw new Error('Option values cannot be empty.');
+  const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
+  const reader = readOptions(
+    values['read-helper'],
+    values['read-fields'],
+    values['read-args'],
+    values['read-id'],
+  );
+  if (reader && values['infer-read'])
+    throw new Error('Choose --infer-read or explicit --read-* options.');
   if (command === 'explore') {
     if (values.write && !values.run) throw new Error('Explore needs --run to use --write.');
     if (values.run && values['dry-run']) throw new Error('Choose --dry-run or --run.');
@@ -147,15 +158,6 @@ async function main() {
       throw new Error('Use --page-object fixture=factory or fixture=new:Class.');
     if (helper && !/^(?:[a-zA-Z_$][\w$]*\.)?(?:open|show|startEdit)(?:[A-Z_]\w*)?$/.test(helper))
       throw new Error('Use the name of an open or show helper.');
-    const { readOptions } = require('./read-helper.js') as typeof import('./read-helper.js');
-    const reader = readOptions(
-      values['read-helper'],
-      values['read-fields'],
-      values['read-args'],
-      values['read-id'],
-    );
-    if (reader && values['infer-read'])
-      throw new Error('Choose --infer-read or explicit --read-* options.');
     if (values.dom) values.runtime = true;
     const runtimePair = values['runtime-pair'];
     if (runtimePair && (!values.runtime || !/^[1-9]\d*,[1-9]\d*$/.test(runtimePair)))
@@ -188,7 +190,11 @@ async function main() {
   if (Object.keys(values).some((key) => Object.hasOwn(exploreOptions, key)))
     throw new Error('These options require explore.');
   const { generate } = require('./generate.js') as typeof import('./generate.js');
-  const out = generate(readFileSync(input, 'utf8'), values, console.error);
+  const out = generate(readFileSync(input, 'utf8'), {
+    ...values,
+    ...(reader ? { reader } : {}),
+    ...(values['infer-read'] ? { inferRead: true } : {}),
+  }, console.error);
   if (values.reopen) console.error('Check that reopening the editor never submits a change.');
   console.error(
     'Review before running: each check needs a fresh disposable record and a directly reopenable URL.',

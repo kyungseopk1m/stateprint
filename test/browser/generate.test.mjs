@@ -174,3 +174,66 @@ test('fresh tabs wait for a delayed text and checkbox pair and refuse radio grou
         );
     }
 });
+
+test('generated storage checks detect writes hidden by a cached editor', t => {
+  const cwd = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+  const runner = fileURLToPath(new URL('./cli.js', import.meta.resolve('playwright/package.json')));
+  for (const mode of ['editor', 'stored', 'preserved', 'wrong']) {
+    const file = mode + '.spec.js';
+    writeFileSync(join(cwd, file), `import { test, expect } from 'playwright/test';
+      import { startProfile } from '../examples/playwright/profile.mjs';
+      let server;
+      test.beforeEach(async ({ context }) => {
+        server = await startProfile('${mode}' === 'preserved' ? 'save' : 'full');
+        await context.route(server.baseURL + '/', async route => {
+          const response = await route.fetch();
+          if (server.writes.length !== 2) return route.fulfill({ response });
+          const body = (await response.text()).replace('value="Lee"', 'value="Sam"')
+            .replace('value="London"', 'value="Oslo"');
+          await route.fulfill({ response, body });
+        });
+      });
+      test.afterEach(async () => {
+        server.close();
+        expect(server.writes).toHaveLength('${mode}' === 'wrong' ? 0 : 2);
+      });
+      async function readProfile(request) {
+        const data = await (await request.get(server.baseURL + '/profile')).json();
+        return { id: 1, data };
+      }
+      test('profile', async ({ page, request }) => {
+        const id = ${mode === 'wrong' ? 2 : 1};
+        await page.goto(server.baseURL);
+        await page.getByLabel('Name').fill('Sam');
+        await page.getByLabel('City').fill('Oslo');
+        await page.getByText('Save').click();
+        expect(await readProfile(request)).toMatchObject({ id, data: { city: 'Oslo', name: 'Sam' } });
+      });`);
+    const flags = mode === 'editor' ? [] : mode === 'wrong'
+      ? ['--read-helper', 'readProfile', '--read-args', 'request', '--read-fields', 'data.name,data.city', '--read-id', 'id=id']
+      : ['--infer-read'];
+    const result = spawnSync(process.execPath, [cli, 'generate', file, '--write', ...flags], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const run = spawnSync(process.execPath, [runner, 'test', 'stateprint.spec.js', '--workers=2', '--reporter=json'], {
+    cwd, encoding: 'utf8', timeout: 90000,
+  });
+  assert.equal(run.status, 1, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.stats.expected, 10);
+  assert.equal(report.stats.unexpected, 6);
+  for (const suite of report.suites) {
+    for (const spec of suite.specs) {
+      const wrong = suite.file.startsWith('wrong.');
+      const lost = suite.file.startsWith('stored.') && spec.title.includes('stale');
+      const result = spec.tests[0].results[0];
+      assert.equal(spec.ok, !wrong && !lost, suite.file + ' ' + spec.title);
+      if (!spec.ok) {
+        assert.equal(result.errors.length, 1);
+        assert.match(result.error.message, wrong ? /READ_ID_MISMATCH/ : /OVERWRITTEN/);
+      }
+    }
+  }
+});

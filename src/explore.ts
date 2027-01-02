@@ -15,7 +15,6 @@ type Flags = Options & {
   runtime?: boolean;
   runtimePair?: string;
   helperFile?: string;
-  inferRead?: boolean;
   project?: string;
   config?: string;
   run?: boolean;

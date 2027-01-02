@@ -109,6 +109,10 @@ it. Each check needs a fresh disposable record and an editor that opens
 directly at the same URL. Later assertions and cleanup are omitted by default.
 Keep the original test.
 
+On `main` (unreleased), [reuse an API assertion](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md#verify-storage-with-a-read-helper)
+with `generate --infer-read` to check stored values when the editor can
+show cached data.
+
 [Supported patterns, cleanup and interpreting failures](https://github.com/kyungseopk1m/stateprint/blob/main/docs/generate.md)
 
 Looking for a test to start with? The [experimental Playwright reporter](https://github.com/kyungseopk1m/stateprint/blob/main/docs/reporter.md)

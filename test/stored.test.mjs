@@ -137,6 +137,9 @@ test('preview reports the source without calling the helper or disclosing field 
   assert.doesNotMatch(result.stdout, /privateA|unexpected execution/);
   const warned = run('explore', file, '--run', ...args);
   assert.match(warned.stderr, /same record/);
-  assert.equal(run('generate', file, ...args).status, 1);
+  const preview = run('generate', file, ...args);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stderr, /Storage checks/);
+  assert.doesNotMatch(preview.stdout + preview.stderr, /privateA|unexpected execution/);
   assert.equal(run('explore', file, '--read-id', 'id=ctx.id').status, 1);
 });

@@ -57,6 +57,54 @@ data from forms. Use synthetic inputs only.
 npx playwright test profile.stateprint.spec.ts --workers=1
 ```
 
+## Verify storage with a read helper
+
+On `main` (unreleased), the generated tests can use an existing read-only
+helper for the baseline and both saves. A cached form can show a value
+the server dropped. The helper must return fresh data for the same record.
+The generated spec needs `stateprint` in the Playwright project.
+
+Suppose the example above imports `getProfile` from the same fixtures
+and checks the record after the “Saved” message, before cleanup:
+
+```ts
+expect(await getProfile(request, id)).toMatchObject({
+  data: { id, name: 'Sam', city: 'Oslo' },
+});
+```
+
+Review the [suggested mapping](explore.md#find-a-read-in-an-existing-test).
+If the arguments, ID and field order match, generate a new spec:
+
+```sh
+npx stateprint explore tests/profile.spec.ts --cleanup removeProfile
+npx stateprint generate tests/profile.spec.ts --cleanup removeProfile --infer-read --write
+```
+
+If the original spec has a helper in scope but no supported assertion,
+supply the mapping explicitly instead:
+
+```sh
+npx stateprint generate tests/profile.spec.ts --cleanup removeProfile \
+  --read-helper getProfile --read-args request,id \
+  --read-fields data.name,data.city --read-id data.id=id --write
+```
+
+List one field per input in source order. Only the first two are tested.
+Arguments default to `page`. Use `--read-args none` for a zero-argument
+helper. Review the helper before running the spec. It may run many times.
+Neither mode falls back to the editor if the requested read fails.
+
+The tests use [concurrentEdit](concurrent-edit.md). They compare the
+editor with the baseline, poll storage after each save and check the
+second result again after 150 ms. A wrong ID, a failed read or an
+editor mismatch fails the test without establishing an overwrite.
+Use `--ready` when either input loads late. The storage check polls for
+up to 2.5 seconds per save. A slower write can exceed this window.
+Check the serial control before investigating an `OVERWRITTEN` result.
+A cached API or a later rollback can still mislead the check.
+[Compare both modes on WordPress](field-notes.md#when-the-editor-shows-a-cached-value).
+
 ## What's supported
 
 - A `.spec`, `.test` or `.e2e` file ending in `.ts` or `.js` with a literal
@@ -138,7 +186,7 @@ through a wizard, submits a form or selects a different record on refresh.
 
 For each field order, the serial control opens the second editor after
 the first save. The stale case opens it beforehand. The check reads fresh
-tabs after both writes. In the development version, if the fields still
+tabs after both writes by default. In the development version, if the fields still
 differ after a second, the check opens another tab within Playwright's
 assertion timeout. It keeps checking the original verification tab for
 late-loading fields and also reads the new tab. The expected pair must

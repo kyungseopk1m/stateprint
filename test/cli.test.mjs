@@ -60,7 +60,7 @@ test('generate preserves spec suffixes and rejects generated inputs and explore 
     assert.ok(existsSync(join(dir, output)));
     assert.match(run(output).stderr, /Expected a \.spec/);
   }
-  for (const flag of ['--dom', '--project=chromium', '--read-helper=loadProfile']) {
+  for (const flag of ['--dom', '--project=chromium', '--runtime']) {
     const result = run('profile.edit.test.js', flag);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /require explore/);

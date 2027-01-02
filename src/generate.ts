@@ -28,6 +28,7 @@ export function syntax(source: string) {
 
 export type Options = {
   explore?: boolean;
+  inferRead?: boolean;
   runtime?: boolean;
   dom?: boolean;
   runtimeTrimmed?: boolean;
@@ -637,16 +638,28 @@ export function generate(
   if (options.reopenHelper) {
     warn?.('New tabs repeat the selected helper. Verify it only opens the same record.');
   }
+  const hint = !options.reader && (inspect || !options.explore)
+    ? inferReader(ts, fn, plan.prefix, plan.edits, plan.tail, sensitive)
+    : undefined;
+  inspect?.(plan.edits.map((edit) => edit.line), hint);
+  if (!options.explore && options.inferRead) {
+    if (!hint) throw new Error('No reusable read assertion. Supply --read-helper and --read-fields.');
+    options = { ...options, reader: hint };
+  }
   if (options.reader) {
     validateReader(ts, options.reader, fn, plan.prefix, plan.edits.length);
+    if (!options.explore) {
+      warn?.('Storage checks use your read helper. Verify it is read-only and returns fresh data.');
+      probe = {
+        indices: [0, 1],
+        cases: [0, 1].flatMap(first => [false, true].map(stale => ({ first, stale }))),
+        record: false,
+      };
+    }
     if (!options.reader.id) warn?.('Verify the read helper selects the same record or supply --read-id.');
+  } else if (!options.explore && hint) {
+    warn?.('Editor checks only. Review the suggested mapping with explore before using --infer-read.');
   }
-  inspect?.(
-    plan.edits.map((edit) => edit.line),
-    options.explore && !options.reader
-      ? inferReader(ts, fn, plan.prefix, plan.edits, plan.tail, sensitive)
-      : undefined,
-  );
   plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
     /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Visit|Fresh|First|Overlap)\b/.test(
@@ -654,8 +667,8 @@ export function generate(
     )
   )
     throw new Error('Test variables conflict with generated names.');
-  if (options.explore && /\bsp(?:Initial|Inspect)\b/.test(plan.prefix))
-    throw new Error('Test variables conflict with exploration.');
+  if ((probe || options.explore) && /\bsp(?:Initial|Inspect)\b/.test(plan.prefix))
+    throw new Error('Test variables conflict with generated names.');
   const header = source
     .slice(target.getStart(), fn.body.getStart())
     .replace(

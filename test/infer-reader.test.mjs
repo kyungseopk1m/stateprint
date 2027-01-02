@@ -282,3 +282,47 @@ test('does not treat Playwright method names or empty values as locator evidence
     assert.equal(infer(text), undefined);
   }
 });
+
+test('generate previews a reader without executing it and requires a complete mapping on opt-in', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'stateprint-generate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'edit.spec.ts');
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const run = (...flags) =>
+    spawnSync(process.execPath, [cli, 'generate', file, ...flags], { encoding: 'utf8' });
+  const original = "throw Error('side effect');\n" + source(assertion);
+  writeFileSync(file, original);
+  const preview = run();
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stderr, /Editor checks only.*explore.*--infer-read/);
+  assert.doesNotMatch(preview.stderr + preview.stdout, /Kyoto|local-only|side effect/);
+  assert.doesNotMatch(generate(original, {}), /storedPairReader/);
+  assert.match(run('--read-helper', 'api.getUser').stderr, /--read-fields/);
+  assert.match(run('--infer-read', '--read-helper', 'api.getUser', '--read-fields', 'a,b').stderr, /Choose/);
+  writeFileSync(file, source('expect(await readItem()).toMatchObject({name});'));
+  const bad = run('--infer-read', '--write');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /No reusable read assertion/);
+  writeFileSync(file, original);
+  const written = run('--infer-read', '--write');
+  assert.equal(written.status, 0, written.stderr);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  const spec = readFileSync(join(dir, 'edit.stateprint.spec.ts'), 'utf8');
+  assert.match(spec, /spReader\(\(\) => api.getUser\(request, user.id\)/);
+  assert.match(spec, /fields: \["data.title","data.city"\]/);
+  assert.match(spec, /id: \{ path: "data.id", value: user.id \}/);
+  assert.doesNotMatch(spec, /STATEPRINT_RESULT|toMatchObject/);
+});
+
+test('accepts literal visibility checks around an API assertion without skipping arbitrary calls', () => {
+  const saved = "await expect(page.getByText('Saved')).toBeVisible();";
+  assert.deepEqual(infer(source(saved + assertion)), expected);
+  assert.deepEqual(infer(source(assertion + saved)), expected);
+  for (const other of [
+    saved.replace("'Saved'", 'saveItem()'),
+    saved.replace('page.getByText', 'api.getByText'),
+    saved.replace('toBeVisible()', 'toBeVisible(saveItem())'),
+    saved.replace('await ', ''),
+    saved.replace('toBeVisible', 'click'),
+  ]) assert.equal(infer(source(other + assertion)), undefined);
+});

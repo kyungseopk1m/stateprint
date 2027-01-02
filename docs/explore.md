@@ -129,7 +129,9 @@ and numeric or empty literals a selector string must also name the field.
 Keep the lookup key independent of the values being edited. An asserted
 `id` must belong to a parent of all matched fields. A literal status wait
 such as `await expect(page.getByRole('status')).toHaveText('Saved')` can
-precede the lookup. Other intervening steps can prevent inference. The CLI skips
+precede the lookup. On `main` (unreleased), a literal visibility check such
+as `await expect(page.getByText('Saved')).toBeVisible()` also works.
+These waits are omitted from the generated probes. The CLI skips
 computed arguments, repeated values, multiple lookups and partial checks.
 Review JSON before sharing it. Suggestions include code identifiers and
 field paths, without the asserted values.

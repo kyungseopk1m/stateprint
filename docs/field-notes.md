@@ -90,6 +90,29 @@ The recording contains the URL and both sets of field values. Keep it
 and the login private. Reuse the same local login in Playwright when
 running the generated test. Restore the fixture between independent runs.
 
+## When the editor shows a cached value
+
+On a disposable WordPress 7.2 site we edited Site Title and Tagline in
+General Settings, resetting both options before each test. Serial edits
+kept both changes. In both stale orders, the second save restored the
+first field to its original value. We confirmed each result in MariaDB.
+
+We then used Playwright to change only what a newly loaded editor showed
+after the second submission. These display changes were test conditions,
+not behavior we observed in an unmodified WordPress editor.
+
+| Display after the second save | Editor checks | Generated checks with a read helper |
+| --- | --- | --- |
+| Both targets shown despite a lost edit | Missed both stale overwrites | Detected both |
+| Old title shown after two successful saves | Failed both serial controls | Passed both |
+
+The [storage checks](generate.md#verify-storage-with-a-read-helper) used
+a helper that read the two options directly. We repeated the first display
+condition using the WordPress REST index and Playwright's request fixture.
+The `name` and `description` fields gave the same two passing controls
+and two overwrite failures. An explicit check against the wrong site URL
+stopped all four tests with `READ_ID_MISMATCH` before editing.
+
 ## Piwigo
 
 In album properties, edit the name and description, leaving the parent

@@ -116,7 +116,6 @@ export function inferReader(
     if (
       !ts.isCallExpression(check) ||
       check.questionDotToken ||
-      check.arguments.length !== 1 ||
       !ts.isPropertyAccessExpression(check.expression) ||
       check.expression.questionDotToken
     )
@@ -126,20 +125,22 @@ export function inferReader(
       return;
     const actual = expect.arguments[0]!;
     const matcher = check.expression.name.text;
-    const expected = check.arguments[0]!;
-    // Only skip a literal status wait. Other intervening calls can change the record.
     if (
-      matcher === 'toHaveText' &&
       ts.isAwaitExpression(outer) &&
-      ts.isStringLiteralLike(expected) &&
       path(expect.expression) === 'expect' &&
-      ts.isCallExpression(actual) &&
-      path(actual.expression) === 'page.getByRole' &&
-      actual.arguments.length === 1 &&
-      ts.isStringLiteralLike(actual.arguments[0]!) &&
-      actual.arguments[0]!.text === 'status'
-    )
-      continue;
+      ts.isCallExpression(actual) && !actual.questionDotToken &&
+      actual.arguments.length === 1 && ts.isStringLiteralLike(actual.arguments[0]!)
+    ) {
+      const locator = path(actual.expression);
+      if (locator === 'page.getByText' && matcher === 'toBeVisible' && !check.arguments.length)
+        continue;
+      if (locator === 'page.getByRole' && actual.arguments[0]!.text === 'status' &&
+          matcher === 'toHaveText' && check.arguments.length === 1 &&
+          ts.isStringLiteralLike(check.arguments[0]!))
+        continue;
+    }
+    if (check.arguments.length !== 1) return;
+    const expected = check.arguments[0]!;
     if (!['toEqual', 'toStrictEqual', 'toMatchObject', 'toBe'].includes(matcher)) return;
     let field: string | undefined;
     if (path(expect.expression) === 'expect') field = result(actual);
