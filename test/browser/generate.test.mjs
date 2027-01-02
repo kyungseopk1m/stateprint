@@ -50,7 +50,9 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
             await previous.evaluate(() => document.querySelector('input').remove());
             previous = undefined;
           }
-          const delay = '${mode}' === 'lag' ? 1300 : 2300;
+          if ('${mode}' === 'hydrate' && !firstRead)
+            await new Promise(resolve => setTimeout(resolve, 4000));
+          const delay = '${mode}' === 'lag' ? 1300 : 2500;
           const hydrate = '<script>setTimeout(() => {' +
             'document.querySelector("[name=name]").value = "Sam";' +
             'document.querySelector("[name=city]").value = "Oslo";' +

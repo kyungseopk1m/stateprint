@@ -649,7 +649,7 @@ export function generate(
   );
   plan.edits = probe ? probe.indices.map((index) => plan.edits[index]!) : plan.edits.slice(0, 2);
   if (
-    /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Fresh|First|Overlap)\b/.test(
+    /\bsp(?:Checks|Reveal|Original|URL|Fields|Save|Changes|Fill|Read|Open|Visit|Fresh|First|Overlap)\b/.test(
       plan.prefix,
     )
   )
@@ -782,8 +782,7 @@ function render(
             throw new Error('Expected an independent checkbox, not a radio option');
           return field.isChecked();
         }));
-      const spOpen = async () => {
-        const tab = await page.context().newPage();
+      const spVisit = async (tab = page) => {
         try {
           await tab.goto(spURL);${object ? '\n          spObjects.set(tab, ' + object.create + ');' : ''}${repeat ? '\n          ' + repeat : ''}${reopen ? '\n          await tab.getByRole("button", { name: ' + JSON.stringify(reopen) + ', exact: true }).click();' : ''}
           await spReveal(tab);
@@ -793,6 +792,7 @@ function render(
           throw error;
         }
       };
+      const spOpen = async () => spVisit(await page.context().newPage());
 `;
   if (probe) return common + exploreBody(plan, probe, !!ready, reader);
   return (
@@ -802,26 +802,37 @@ function render(
         let tab = initial;
         let opened = Date.now();
         let finished = false;
+        let loading = false;
+        let visit = Promise.resolve();
+        let failure = '';
+        const missing = 'Save not observed. Check editor re-entry, conflicts or delayed persistence.';
+        let result = missing;
         try {
           await expect.poll(async () => {
-            const samples = [await spRead(tab)];
+            if (failure) throw new Error(failure);
+            const samples = [];
+            if (!loading) samples.push(await spRead(tab));
             if (tab !== initial && !initial.isClosed()) {
               const counts = await Promise.all(spFields(initial).map(field => field.count()));
               if (counts.every(count => count === 1)) samples.push(await spRead(initial));
             }
             if (samples.some(pair => pair.every((v, i) => v === expected[i]))) return 'saved';
-            const result = !samples.some(pair => pair[index] === spChanges[index])
-              ? 'Save not observed. Check editor re-entry, conflicts or delayed persistence.'
-              : first ? 'First save changed other fields' : 'Both independent edits should persist';
-            if (!finished && Date.now() - opened >= (tab === initial ? 1000 : 2000)) {
-              const next = await spOpen();
-              if (finished) {
-                await next.close();
-              } else {
-                const previous = tab;
-                tab = next;
-                opened = Date.now();
-                if (previous !== initial) await previous.close();
+            if (samples.length) {
+              result = !samples.some(pair => pair[index] === spChanges[index]) ? missing
+                : first ? 'First save changed other fields' : 'Both independent edits should persist';
+            }
+            if (!finished && !loading && Date.now() - opened >= (tab === initial ? 1000 : 2000)) {
+              if (tab !== initial) await tab.close();
+              tab = await page.context().newPage();
+              if (finished) await tab.close();
+              else {
+                loading = true;
+                visit = spVisit(tab).then(() => {
+                  opened = Date.now();
+                  loading = false;
+                }, error => {
+                  failure = 'Could not reopen the editor to verify the save: ' + String(error);
+                });
               }
             }
             return result;
@@ -830,6 +841,7 @@ function render(
           finished = true;
           await initial.close();
           if (tab !== initial) await tab.close();
+          await visit;
         }
       };
       try {

@@ -118,6 +118,11 @@ test('declines common credential, creation, modal and per-page setup patterns', 
   );
 });
 
+test('rejects a local name used by the generated editor visit', () => {
+  const spec = source.replace('const city', 'const spVisit = page.url(); const city');
+  assert.throws(() => generate(spec, {}), /conflict with generated names/);
+});
+
 test('rebinds the save button and supports focus, clear and constant text between edits', () => {
   const spec = source
     .replace('const city', "const commit = page.getByText('Save'); const city")
