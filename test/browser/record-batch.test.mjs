@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { capture, leftover, matchesWritePlan, replay } from '../../dist/record.js';
+import { capture, inspectRecording, leftover, matchesWritePlan, replay } from '../../dist/record.js';
 import { observeWrites } from '../../dist/record-draft.js';
 import { startProfile } from '../../examples/playwright/profile.mjs';
 
@@ -281,6 +281,10 @@ test('resumes only a matching reviewed draft and runs its spec without the recor
   assert.equal(JSON.parse(result.stdout).recordingWritten, true);
   assert.doesNotMatch(readFileSync(saved, 'utf8'), /private|query|preferences|theme|dark|driver.mjs/);
   assert.doesNotMatch(result.stdout, /Ada|York|London/);
+  const inspected = await run(...args, '--inspect-recording', 'edit.json');
+  assert.equal(inspected.code, 0, inspected.stdout + inspected.stderr);
+  assert.equal(JSON.parse(inspected.stdout).status, 'observed');
+  assert.equal(server.writes.length, 1);
   assert.match((await resume()).stderr, /reviewed verifyWrites/);
   writeFileSync(driver, hooks.replace('export async function edit(page) {', 'export async function edit(page) { throw Error();') +
     "\nexport { verifyWrites } from './checks.mjs';");
@@ -346,10 +350,27 @@ test('resumes one write without edit and stops before saving if the starting pai
   assert.match((await resume('--settle-ms', '600')).stderr, /same editor/);
   assert.match((await run(...args.with(2, server.baseURL + '/other'), '--resume', 'edit.json')).stderr, /same editor/);
   assert.equal(server.writes.length, 1);
+  const inspect = (...extra) => run(...args, '--inspect-recording', 'edit.json', ...extra);
+  for (const extra of [['--resume', 'edit.json'], ['--reverse'], ['--write', 'lost.spec.ts'], ['--inspect-form', 'form']])
+    assert.equal((await inspect(...extra)).code, 1);
+  assert.match((await inspect('--settle-ms', '600')).stderr, /same editor/);
+  const observed = await inspect('--settle-ms', '350');
+  assert.equal(observed.code, 0, observed.stderr);
+  assert.deepEqual(JSON.parse(observed.stdout), {
+    status: 'observed', editor: ['demonstrated', 'demonstrated'], stored: ['demonstrated', 'demonstrated'],
+    agree: [true, true],
+  });
+  assert.equal(server.writes.length, 1);
   const ok = await resume();
   assert.equal(ok.code, 0, ok.stdout + ok.stderr);
   assert.equal(JSON.parse(ok.stdout).status, 'preserved');
   const writes = server.writes.length;
+  const reset = await inspect();
+  assert.equal(reset.code, 3);
+  assert.deepEqual(JSON.parse(reset.stdout), {
+    status: 'observed', editor: ['original', 'original'], stored: ['original', 'original'], agree: [true, true],
+  });
+  assert.equal(readFileSync(saved, 'utf8'), original);
   const stale = await resume();
   assert.equal(stale.code, 2, stale.stderr);
   assert.equal(JSON.parse(stale.stdout).status, 'inconclusive');
@@ -498,4 +519,28 @@ test('carries a declared status and background form through resume into a genera
   assert.equal(report.stats.unexpected, 2);
   for (const entry of report.suites[0].specs)
     assert.match(entry.tests[0].results[0].error.message, /OVERWRITTEN/);
+});
+
+test('compares the underlying values even when both have changed since recording', async t => {
+  const { context, url, edit, read, server } = await setup(t);
+  const { recording } = await capture(context, url, edit, undefined, read);
+  const open = async page => {
+    await page.getByLabel('Name').fill('Private');
+    await page.getByLabel('City').fill('New city');
+  };
+  const custom = () => ({ name: 'Different', city: 'New city' });
+  const report = await inspectRecording(context, recording, custom, { open });
+  assert.deepEqual(report, { editor: ['changed', 'changed'], stored: ['changed', 'changed'], agree: [false, true] });
+  let reads = 0;
+  await assert.rejects(inspectRecording(context, recording, () => ({ ...custom(), name: String(++reads) })),
+    /changed during inspection/);
+  await assert.rejects(inspectRecording(context, recording, () => { throw Error('Private'); }), /READ_FAILED/);
+  await assert.rejects(inspectRecording(context, recording, read, {
+    open: () => { throw Error('Private'); },
+  }), { message: 'Could not open the editor for observation.' });
+  await assert.rejects(inspectRecording(context, recording, read, {
+    open: page => page.evaluate(async () => { await fetch('/ping', { method: 'POST' }); }),
+  }), /Unexpected write while opening/);
+  assert.equal(context.pages().length, 0);
+  assert.equal(server.writes.length, 1);
 });

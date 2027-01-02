@@ -16,6 +16,7 @@ import {
   capture,
   inspectBackground,
   inspectForm,
+  inspectRecording,
   checkSave,
   leftover,
   replay,
@@ -108,6 +109,7 @@ export async function record(args: string[]) {
     options: {
       run: { type: 'boolean' },
       reverse: { type: 'boolean' },
+      'inspect-recording': { type: 'string' },
       'inspect-form': { type: 'string' },
       'inspect-background': { type: 'string' },
       'check-save': { type: 'boolean' },
@@ -128,7 +130,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--reverse] [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --reverse to test the second field first. Use --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run --inspect-recording file.json --helpers edit.mjs [--json]\nstateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--reverse] [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --reverse to test the second field first. Use --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -138,11 +140,14 @@ export async function record(args: string[]) {
     throw new Error('Options require non-empty values.');
   const duration = v['inspect-background'];
   const form = v['inspect-form'];
-  const inspect = form || duration;
+  const inspection = v['inspect-recording'];
+  const inspect = form || duration || inspection;
+  if (inspection && (form || duration || (!v.helpers && !v.driver)))
+    throw new Error('Use --inspect-recording with the original helpers and no other inspection.');
   if (v.reverse && (inspect || v['check-save'] || v['draft-writes'] || v['save-recording']))
     throw new Error('Use --reverse only when replaying both save orders.');
-  if (inspect && ((duration && form) || v.driver || v.write || v.resume || v['draft-writes'] ||
-      v['save-recording'] || v['expect-status'] || v['settle-ms'] || v['check-save']))
+  if (inspect && ((duration && form) || (v.driver && !inspection) || v.write || v.resume || v['draft-writes'] ||
+      v['save-recording'] || v['expect-status'] || (v['settle-ms'] && !inspection) || v['check-save']))
     throw new Error('Choose one inspection with no edit or recording options.');
   if (duration && (!/^[1-9][0-9]*$/.test(duration) || Number(duration) > 60000))
     throw new Error('Use --inspect-background with 1 to 60000 milliseconds.');
@@ -186,8 +191,9 @@ export async function record(args: string[]) {
   if (check && ['beforeSave', 'verifyWrites', 'backgroundForm', 'isRejected', 'drupalNodeId'].some(key => key in driver))
     throw new Error('Use only open, edit, read and saveCheck for --check-save.');
   if (!inspect && !check && driver?.saveCheck) throw new Error('Use --check-save with a saveCheck driver.');
-  const edit = v.driver && !v.resume ? driver.edit : undefined;
-  if (v.driver && !v.resume && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
+  const input = v.resume ?? inspection;
+  const edit = v.driver && !input ? driver.edit : undefined;
+  if (v.driver && !input && typeof edit !== 'function') throw new Error('Export edit(page) from the driver.');
   if (driver?.open != null && typeof driver.open !== 'function')
     throw new Error('Export open(page) as a function.');
   if (driver && 'read' in driver && typeof driver.read !== 'function')
@@ -206,7 +212,7 @@ export async function record(args: string[]) {
     throw new Error('Saving a recording requires read and no existing verifyWrites.');
   const blockWorkers = !!v['block-service-workers'];
   const options = { open: !!driver?.open, blockWorkers, ignoreHTTPSErrors: !!v['ignore-https-errors'] };
-  const saved = v.resume ? loadRecording(v.resume, url, options, delay) : undefined;
+  const saved = input ? loadRecording(input, url, options, delay) : undefined;
   const rule = backgroundRule(driver?.backgroundForm, new URL(url).origin);
   if (!inspect && rule && !driver?.read) throw new Error('Use a read helper with a background form.');
   if (saved) {
@@ -214,9 +220,9 @@ export async function record(args: string[]) {
       throw new Error('Resume with the recorded Drupal node ID.');
     if (rule?.digest !== saved.recording.background)
       throw new Error('Resume with the same background form.');
-    if (!driver?.read || !!saved.recording.beforeSave !== !!driver.beforeSave)
+    if (!driver?.read || (!inspection && !!saved.recording.beforeSave !== !!driver.beforeSave))
       throw new Error('Resume with read and the original save hooks.');
-    if (saved.review ? !reviewed(driver.verifyWrites, saved.review) : driver.verifyWrites)
+    if (!inspection && (saved.review ? !reviewed(driver.verifyWrites, saved.review) : driver.verifyWrites))
       throw new Error('Use the reviewed verifyWrites from the matching draft for grouped writes only.');
   }
   let review: string | undefined;
@@ -337,6 +343,21 @@ export async function record(args: string[]) {
   try {
     signal.throwIfAborted();
     context = await newContext();
+    if (inspection && saved) {
+      stage = 'inspect-recording';
+      const report = await inspectRecording(context, saved.recording, driver.read, driver);
+      signal.throwIfAborted();
+      const matches = report.stored.every(value => value === 'demonstrated') && report.agree.every(Boolean);
+      if (!matches) process.exitCode = 3;
+      if (v.json) return console.log(JSON.stringify({ status: 'observed', ...report }));
+      for (const [i, state] of report.editor.entries()) {
+        const note = report.agree[i] ? '' : ' (different values)';
+        console.log('Field ' + (i + 1) + ': editor ' + state + ', storage ' + report.stored[i] + note);
+      }
+      console.log(matches ? 'Both demonstrated values match. Check other side effects before replay.'
+        : 'Check the editor and restore both demonstrated values before replay.');
+      return;
+    }
     if (form) {
       stage = 'inspect-form';
       const report = await inspectForm(context, url, form, driver);

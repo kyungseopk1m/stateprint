@@ -2,7 +2,7 @@ import type { BrowserContext } from 'playwright';
 import type { Reporter } from 'playwright/types/testReporter';
 import { stateprint } from 'stateprint';
 import {
-  capture, checkSave, inspectForm, inspectBackground, wordpressPostLock, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict,
+  capture, checkSave, inspectRecording, inspectForm, inspectBackground, wordpressPostLock, leftover, matchesWritePlan, reviewWrites, replay, WriteConflict,
   type SaveDriver, type SaveReport,
 } from 'stateprint/record';
 import Summary = require('stateprint/summary');
@@ -13,6 +13,7 @@ declare const recording: Awaited<ReturnType<typeof capture>>['recording'];
 const summary: Reporter = new Summary();
 const conflict: 409 | 412 = new WriteConflict(412, 'second-save').status;
 
+inspectRecording(context, recording, (request, url) => request.get(url));
 inspectForm(context, 'http://localhost', 'form').then(report => {
   const result: 'changed' | 'unchanged' | 'none' = report.hiddenIds;
   const counts: readonly [number, number] = report.counts;

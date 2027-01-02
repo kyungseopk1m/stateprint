@@ -880,7 +880,8 @@ field. Each direction still runs its serial control before the stale edit.
 A rejection or inconclusive result still stops the run. This works for
 any supported editor.
 
-If you saved a recording before replay, inspect the side effects and
+If you saved a recording before replay, [check both fields](#inspect-a-saved-recording),
+inspect the side effects and
 restore **both demonstrated values** before trying the other order.
 
 ```sh
@@ -1019,6 +1020,49 @@ For a single request, omit `--draft-writes` and skip the helper review.
 Prefer a single ordinary run unless you need to pause. With `--json`,
 saving reports `recordingWritten: true` and status `recorded` (single)
 or `drafted` (group). A resumed comparison reports `resumed: true`.
+
+### Inspect a saved recording
+
+On `main` (unreleased), compare the editor and storage before resuming.
+Use the same trusted recording, editor URL, browser settings, `open` and
+`read` as before. You can pass the original `--driver` or `--helpers`.
+Stateprint opens a fresh page and reads both fields. It does not call
+`edit`, `beforeSave` or `verifyWrites`, click Save or reset the record.
+Page loads and helper code can still cause writes. Inspection watches
+same-origin POST, PUT, PATCH and DELETE requests from the page starting
+before navigation. An unexpected write during setup also stops this check.
+Use a saved login instead of signing in through `open`. Inspection uses
+the recorded settle delay. If supplied, `--settle-ms` must match it.
+
+```sh
+npx stateprint record http://localhost:3000/profile --run --driver edit.mjs --inspect-recording edit.json --json
+```
+
+For example, after a rejected second save, one field may have returned
+to its original value. The editor and storage agree, but resuming expects
+both demonstrated values.
+
+```json
+{"status":"observed","editor":["demonstrated","original"],"stored":["demonstrated","original"],"agree":[true,true]}
+```
+
+The arrays follow the recorded field order. `changed` means a value matches
+neither recorded state. Two different values can both be `changed`.
+`agree` compares the actual values. The report omits field names and values.
+
+- Exit 0 means both sources show both demonstrated values.
+- Exit 3 means at least one field differs from its demonstrated value.
+- Exit 2 means the inspection was inconclusive. For example, Stateprint
+  stops if storage changes between the first read and the check after
+  closing the editor. An interrupt exits 130.
+
+Check record identity and any other effects separately. Inspection
+cannot tell whether replay will succeed. It does not review a draft
+or replace the checks on resume. For an in-memory recording, use
+`await inspectRecording(context, recording, read, { open })` from
+`stateprint/record`. Supply the same `backgroundForm` and `drupalNodeId`
+options if present. The function returns `editor`, `stored` and `agree`
+or throws if it cannot inspect the recording.
 
 ### Draft a verification helper
 

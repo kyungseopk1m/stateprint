@@ -77,12 +77,13 @@ export function localUrl(input: string) {
   return u;
 }
 
-async function visit(context: BrowserContext, url: string, open?: Opener) {
+async function visit(context: BrowserContext, url: string, open?: Opener, observe?: (page: Page) => void) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   try {
     if (typeof page.locator('button').and !== 'function')
       throw new UnsupportedPlaywright('Recording requires Playwright 1.34 or later (locator.and).');
+    observe?.(page);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     if (new URL(page.url()).origin !== localUrl(url).origin) throw new Error('Unexpected origin.');
     await open?.(page);
@@ -94,9 +95,14 @@ async function visit(context: BrowserContext, url: string, open?: Opener) {
   }
 }
 
-async function openForInspection(context: BrowserContext, url: string, open?: Opener) {
+async function openForInspection(
+  context: BrowserContext,
+  url: string,
+  open?: Opener,
+  observe?: (page: Page) => void,
+) {
   try {
-    return await visit(context, url, open);
+    return await visit(context, url, open, observe);
   } catch (error) {
     if (error instanceof UnsupportedPlaywright) throw error;
     throw new RecordingError('Could not open the editor for observation.');
@@ -1142,6 +1148,58 @@ export async function capture(
 
 function recordedState(field: Field, value: string | undefined) {
   return value === field.before ? 'original' : value === field.after ? 'demonstrated' : 'changed';
+}
+
+export async function inspectRecording(
+  context: BrowserContext,
+  r: Recording,
+  reader: Reader,
+  { open, backgroundForm, drupalNodeId }: Pick<SaveHooks, 'backgroundForm' | 'drupalNodeId'> & { open?: Opener } = {},
+) {
+  const origin = localUrl(r.url).origin;
+  const rule = backgroundRule(backgroundForm, origin);
+  const delay = settleDelay(r.settleMs);
+  if (typeof reader !== 'function' || rule?.digest !== r.background || drupalNodeId !== r.drupalNodeId ||
+      r.fields?.length !== 2 || r.keys?.length !== 2 || new Set(r.keys).size !== 2 ||
+      r.fields.some(field => !field.css || typeof field.before !== 'string' ||
+        typeof field.after !== 'string' || field.before === field.after))
+    throw new RecordingError('Use a two-field recording with its original helpers.');
+  let wrote = false;
+  const page = await openForInspection(context, r.url, open, page => {
+    page.on('request', request => {
+      if (isWrite(request, origin) && !rule?.matches(request, page)) wrote = true;
+    });
+  });
+  const read = async () => {
+    const pick = await snapshot(context, r.url, reader);
+    return pick(r.keys, r.matchedBy === 'form');
+  };
+  let editor: string[];
+  let stored: string[];
+  try {
+    if (wrote) throw new RecordingError('Unexpected write while opening the editor. Check setup and login.');
+    if (drupalNodeId !== undefined) {
+      const node = await nodeForm(page, drupalNodeId);
+      if (queryDigest(new URL(node.action)) !== r.formQuery)
+        throw new RecordingError('The Drupal node form destination changed.');
+    }
+    stored = await read();
+    editor = await Promise.all(r.fields.map(field => input(page, field))).catch(() => {
+      throw new RecordingError('Could not read both recorded inputs.');
+    });
+  } finally {
+    await page.close();
+  }
+  await wait(delay);
+  if (wrote) throw new RecordingError('Unexpected write from a verification tab.');
+  if (!isDeepStrictEqual(stored, await read()))
+    throw new RecordingError('The record changed during inspection.');
+  const states = (values: string[]) => r.fields.map((field, i) => recordedState(field, values[i]));
+  return {
+    editor: states(editor),
+    stored: states(stored),
+    agree: editor.map((value, i) => value === stored[i]),
+  };
 }
 
 /** Read which of the recorded values each field holds. Never saves. */
