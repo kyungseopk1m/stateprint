@@ -199,8 +199,12 @@ the first save. The stale case opens it beforehand. The check reads fresh
 tabs after both writes by default. In the development version, if the fields still
 differ after 1.5 seconds, the check opens another tab within Playwright's
 assertion timeout. It keeps checking the original verification tab for
-late-loading fields and also reads the new tab. Later visits get
-progressively more time to load within the same assertion timeout.
+late-loading fields. A tab with missing inputs is skipped for that poll
+so the other tab can still provide both values. Each additional tab
+gets a chance to show both inputs before the next refresh is scheduled.
+If that tab never shows the form, the check keeps watching both tabs
+until the original assertion timeout. Check that the editor reopens
+correctly before treating a timeout as evidence of a lost save.
 The expected pair must appear together in one tab. Neither save is repeated.
 This allows an editor that loads a snapshot of the record to catch up.
 The failure message reflects the last completed comparison. These are

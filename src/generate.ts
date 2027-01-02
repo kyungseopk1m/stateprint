@@ -821,7 +821,7 @@ function render(
     `      const spFresh = async (index = 0, first = false, expected = spChanges.map((v, i) => spChecks[i] ? Boolean(v) : String(v))) => {
         const initial = await spOpen();
         let tab = initial;
-        let opened = Date.now();
+        let refreshAt = Date.now() + 1500;
         let refreshAfter = 2000;
         let finished = false;
         let loading = false;
@@ -833,17 +833,22 @@ function render(
           await expect.poll(async () => {
             if (failure) throw new Error(failure);
             const samples = [];
-            if (!loading) samples.push(await spRead(tab));
-            if (tab !== initial && !initial.isClosed()) {
-              const counts = await Promise.all(spFields(initial).map(field => field.count()));
-              if (counts.every(count => count === 1)) samples.push(await spRead(initial));
+            const tabs = loading || tab === initial ? [initial] : [initial, tab];
+            for (const current of tabs) {
+              if (current.isClosed()) continue;
+              const counts = await Promise.all(spFields(current).map(field => field.count()));
+              if (counts.some(count => count === 0 || (current !== tab && count !== 1))) continue;
+              const pair = await spRead(current);
+              if (pair.every((v, i) => v === expected[i])) return 'saved';
+              samples.push(pair);
+              if (current === tab && !refreshAt) refreshAt = Date.now() + refreshAfter;
             }
-            if (samples.some(pair => pair.every((v, i) => v === expected[i]))) return 'saved';
             if (samples.length) {
               result = !samples.some(pair => pair[index] === spChanges[index]) ? missing
                 : first ? 'First save changed other fields' : 'Both independent edits should persist';
             }
-            if (!finished && !loading && Date.now() - opened >= (tab === initial ? 1500 : refreshAfter)) {
+            if (!finished && !loading && refreshAt && Date.now() >= refreshAt) {
+              refreshAt = 0;
               if (tab !== initial) {
                 await tab.close();
                 refreshAfter *= 2;
@@ -853,7 +858,6 @@ function render(
               else {
                 loading = true;
                 visit = spVisit(tab).then(() => {
-                  opened = Date.now();
                   loading = false;
                 }, error => {
                   failure = 'Could not reopen the editor to verify the save: ' + String(error);

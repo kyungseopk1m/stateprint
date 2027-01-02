@@ -10,7 +10,7 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
   const dir = mkdtempSync(join(process.cwd(), 'test-results-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'playwright.config.mjs'), 'export default { workers: 1, retries: 0 };');
-  for (const mode of ['patch', 'full', 'lag', 'hydrate']) {
+  for (const mode of ['patch', 'full', 'lag', 'hydrate', 'mount']) {
     const source = `import { test, expect } from 'playwright/test';
       import { startProfile } from '../examples/playwright/profile.mjs';
       let server, delayed;
@@ -21,7 +21,9 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
             const response = await route.fetch();
             if (server.writes[1]?.city === 'London') {
               const slow = '<script>for (const el of document.querySelectorAll("input")) {' +
-                'el.value = ""; setTimeout(() => el.value = el.defaultValue, 1500); }</script>';
+                'const label = el.parentElement; el.remove(); el.value = "";' +
+                'setTimeout(() => label.append(el), 700);' +
+                'setTimeout(() => el.value = el.defaultValue, 1500); }</script>';
               return route.fulfill({ response, body: await response.text() + slow });
             }
             if (server.writes[1]?.name !== 'Lee') return route.fulfill({ response });
@@ -42,6 +44,16 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
           const body = 'city' in server.writes[1]
             ? html.replace('value="Sam"', 'value="Lee"')
             : html.replace('value="Oslo"', 'value="London"');
+          if ('${mode}' === 'mount') {
+            const freshOnly = 'name' in server.writes[1];
+            if (freshOnly && firstRead) return route.fulfill({ response, body });
+            const mount = '<script>const fields = [...document.querySelectorAll("input")];' +
+              'fields.forEach(el => el.remove());' +
+              'setTimeout(() => { document.querySelectorAll("label").forEach((label, i) => label.append(fields[i]));' +
+              'setTimeout(() => { fields[0].value = "Sam"; fields[1].value = "Oslo"; }, 500); }, ' +
+              (freshOnly ? 2350 : 2600) + ');</script>';
+            return route.fulfill({ response, body: (freshOnly ? html : body) + mount });
+          }
           if ('${mode}' === 'lag' && firstRead) {
             previous = route.request().frame().page();
             return route.fulfill({ response, body });
@@ -63,7 +75,7 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
       test.afterEach(async () => {
         server.close();
         expect(server.writes).toHaveLength(2);
-        if (['lag', 'hydrate'].includes('${mode}')) expect(delayed).toBe(false);
+        if (['lag', 'hydrate', 'mount'].includes('${mode}')) expect(delayed).toBe(false);
       });
       test('edit profile', async ({page}) => {
         await page.goto(server.baseURL + '/${mode === 'full' ? '?full' : ''}');
@@ -77,11 +89,11 @@ test('generated Playwright checks distinguish partial saves from stale overwrite
   const res = spawnSync(process.execPath, [cli, 'test', '--reporter=json'], {
     cwd: dir,
     encoding: 'utf8',
-    timeout: 90000,
+    timeout: 150000,
   });
   assert.equal(res.status, 1, res.stderr);
   const data = JSON.parse(res.stdout);
-  assert.equal(data.stats.expected, 14, res.stdout.slice(-1600));
+  assert.equal(data.stats.expected, 18, res.stdout.slice(-1600));
   assert.equal(data.stats.unexpected, 2);
   for (const suite of data.suites)
     for (const spec of suite.specs) {
