@@ -11,9 +11,19 @@ integrations, check that the app does not proxy to production, use synthetic dat
 Recording and replay require Playwright 1.34 or later.
 Stateprint checks for `locator.and()` before navigating to the editor.
 The demo and `--write` require Playwright 1.38 or later for the test runner.
-The CLI loads `playwright` and the
-generated spec imports `playwright/test`. If your package manager only exposes
-`@playwright/test`, add `playwright` at the same version as your runner.
+In 0.6.0 the recorder loads `playwright` and the generated spec imports
+`playwright/test`. If your package manager only exposes `@playwright/test`,
+add `playwright` at the same version as your runner.
+
+On `main` (unreleased), the recorder also supports projects that install
+only `@playwright/test` 1.38 or later. For 1.34–1.37 install `playwright`
+directly to record without generating a test. With `--write`, it looks for the runner from the
+spec directory and uses that package in the generated import. If both
+packages are in the same directory, it prefers `@playwright/test`.
+Make sure that directory can resolve `stateprint/record` too. The CLI
+checks these dependencies before loading your driver. For a monorepo,
+keep the spec in the trusted project where you run your tests.
+
 For a new project, run `npm install -D playwright` and `npx playwright install chromium`.
 
 Use an existing directory under Playwright's `testDir` and a filename that

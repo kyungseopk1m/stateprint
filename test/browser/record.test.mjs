@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, symlinkSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startProfile } from '../../examples/playwright/profile.mjs';
 
@@ -43,7 +43,14 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
       '--write',
       'lost.spec.ts',
     ];
-    if (mode === 'full') args.push('--settle-ms', '550');
+    if (mode === 'full') {
+      args.push('--settle-ms', '550');
+      const runner = join(cwd, 'node_modules/@playwright/test');
+      mkdirSync(join(runner, 'node_modules'), { recursive: true });
+      writeFileSync(join(runner, 'package.json'), '{"main":"index.js"}');
+      writeFileSync(join(runner, 'index.js'), "module.exports = require('playwright/test');");
+      symlinkSync(resolve('node_modules/playwright'), join(runner, 'node_modules/playwright'), 'junction');
+    }
     const r = await run(cwd, ...args);
     const expected = mode === 'full' ? 3 : mode === 'patch' ? 0 : 2;
     assert.equal(r.code, expected, r.stdout + r.stderr);
@@ -70,7 +77,9 @@ for (const mode of ['full', 'patch', 'name only', 'reject', 'conflict']) {
     assert.equal(report.results.length, 4);
     assert.deepEqual(report.left, ['original', mode === 'full' ? 'demonstrated' : 'original']);
     if (mode === 'full') {
-      assert.match(readFileSync(join(cwd, 'lost.spec.ts'), 'utf8'), /"settleMs": 550/);
+      const generated = readFileSync(join(cwd, 'lost.spec.ts'), 'utf8');
+      assert.match(generated, /"settleMs": 550/);
+      assert.ok(generated.includes("import { test } from '@playwright/test';"));
       const replay = await run(
         cwd,
         resolve('node_modules/playwright/cli.js'),

@@ -6,6 +6,7 @@ import { specPath, writeSpec } from './spec-file.js';
 
 const help = `Usage: stateprint generate <file.spec.ts> [options]
 
+       stateprint --version
        stateprint demo
        stateprint record <loopback-url> --run [--write lost.spec.ts] [--help]
        stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
@@ -64,6 +65,10 @@ const exploreOptions = {
 } as const;
 
 async function main() {
+  if (process.argv.length === 3 && ['-v', '--version'].includes(process.argv[2]!)) {
+    console.log(require('../package.json').version);
+    return;
+  }
   if (process.argv[2] === 'demo') {
     const { demo } = await import('./demo.js');
     return demo(process.argv.slice(3));

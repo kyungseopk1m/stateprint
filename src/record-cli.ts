@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { projectPlaywright } from './record-runner.js';
 import { resolve, relative, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -33,6 +33,7 @@ function regression(
   driverPath: string,
   hasOpen: boolean,
   blockWorkers: boolean,
+  runner: string,
 ) {
   const hooks = [recording.batch && 'verifyWrites', recording.beforeSave && 'beforeSave',
     recording.drupalNodeId && 'drupalNodeId', recording.background && 'backgroundForm']
@@ -55,7 +56,7 @@ ${load}${guard}  await replay(context, recording, '${scenario}'${args.map((arg) 
 });`,
   );
   return `// Review the captured values. Use only on a disposable record with one worker.
-import { test } from 'playwright/test';
+import { test } from '${runner}';
 import { replay } from 'stateprint/record';
 ${imports}
 const recording: Parameters<typeof replay>[1] = ${JSON.stringify(recording, null, 2)};
@@ -91,15 +92,6 @@ Save
 Stateprint will now save this record up to 12 more times, switching both
 fields between these values. It does not restore the original values.
 Continue? [y/N] `;
-}
-
-export function hasRunner(local: NodeJS.Require) {
-  try {
-    local.resolve('playwright/test');
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function record(args: string[]) {
@@ -180,10 +172,8 @@ export async function record(args: string[]) {
       throw new Error('Choose an existing output directory.');
     accessSync(parent, constants.W_OK);
   }
-  const local = createRequire(resolve('package.json'));
+  const { local, runner } = projectPlaywright('record', v.write);
   const { chromium } = local('playwright') as typeof import('playwright');
-  if (v.write && !hasRunner(local))
-    throw new Error('Writing a regression requires playwright/test. Install Playwright 1.38 or later.');
   const file = v.driver ?? v.helpers;
   const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
   if (check && (!driver?.saveCheck || typeof driver.read !== 'function'))
@@ -530,7 +520,7 @@ export async function record(args: string[]) {
       const path = file
         ? './' + relative(dirname(resolve(v.write)), resolve(file)).replaceAll('\\', '/')
         : '';
-      const spec = regression(recording, lost, path, !!driver?.open, blockWorkers);
+      const spec = regression(recording, lost, path, !!driver?.open, blockWorkers, runner);
       try {
         writeSpec(v.write, spec);
       } catch {

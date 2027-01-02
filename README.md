@@ -28,7 +28,7 @@ Already using 0.4.0? [Review the recorder changes in 0.5.0](https://github.com/k
 ## Try a lost update locally
 
 Use Stateprint 0.5.0 or later with Playwright 1.38 or later.
-If you already use `@playwright/test`, install the same version of `playwright`.
+If you already use `@playwright/test`, the demo can use that installation.
 For a new project, run
 
 ```sh

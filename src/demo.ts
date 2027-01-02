@@ -3,10 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { hasRunner } from './record-cli.js';
+import { join, resolve } from 'node:path';
+import { projectPlaywright } from './record-runner.js';
 import type { JSONReport } from 'playwright/types/testReporter';
 
 const driver = `export async function edit(page) {
@@ -77,23 +76,6 @@ function profile() {
   };
 }
 
-function runner() {
-  const local = createRequire(resolve('package.json'));
-  try {
-    return dirname(local.resolve('playwright/package.json'));
-  } catch {
-    try {
-      return dirname(
-        createRequire(local.resolve('@playwright/test')).resolve('playwright/package.json'),
-      );
-    } catch {
-      throw new Error(
-        'Install playwright in this project and run npx playwright install chromium.',
-      );
-    }
-  }
-}
-
 function checkTests(report: JSONReport, fixed: boolean) {
   const specs = report.suites.flatMap((suite) => suite.specs);
   if (report.errors.length || specs.length !== 2) throw new Error('Expected two regression tests.');
@@ -119,9 +101,7 @@ export async function demo(args: string[]) {
   if (args.length === 1 && ['-h', '--help'].includes(args[0]!)) return console.log(usage);
   if (args.length) throw new Error(usage);
 
-  const playwright = runner();
-  if (!hasRunner(createRequire(join(playwright, 'package.json'))))
-    throw new Error('The demo requires Playwright 1.38 or later.');
+  const { root: playwright } = projectPlaywright('demo');
   const controller = new AbortController();
   const stop = (signal: NodeJS.Signals) => {
     if (controller.signal.aborted) return;
