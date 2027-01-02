@@ -121,9 +121,46 @@ export async function record(args: string[]) {
     },
   });
   if (v.help) {
-    console.log(
-      'stateprint record <loopback-url> --run --inspect-recording file.json --helpers edit.mjs [--json]\nstateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--reverse] [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --reverse to test the second field first. Use --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
-    );
+    console.log(`Usage: stateprint record <loopback-url> --run [options]
+
+Use a disposable record. Edit two fields and save once in Chromium.
+After confirmation, Stateprint saves repeatedly to test both edit orders.
+Recordings and tests contain the URL and field values. Keep them private.
+
+Replay
+  --helpers file.mjs       Use trusted helpers while you edit interactively
+  --driver file.mjs        Run a trusted edit headlessly without confirmation
+  --reverse                Start with the second field
+  --write lost.spec.ts     Write a new test for confirmed overwrites
+
+Check one save without replay
+  --driver file.mjs --check-save
+                           Check multiple effects with saveCheck and read
+
+Reuse an edit with a read helper
+  --save-recording r.json  Save the demonstration and stop before replay
+  --resume r.json          Replay a saved edit without demonstrating it again
+  --draft-writes plan.mjs  Draft verifyWrites for review and stop after the edit
+  --expect-status value    Require a primary JSON status with --draft-writes
+
+Inspect without calling edit (the app or opener can still write)
+  --inspect-recording r.json  Compare the editor and storage with a recording
+                              Use the original --helpers or --driver with read
+
+Inspect with optional --helpers and no --driver
+  --inspect-form css          Compare hidden IDs across two visits
+  --inspect-background ms     Observe background requests for 1 to 60000 ms
+
+Browser and output
+  --storage-state file     Load saved Playwright sign-in state
+  --settle-ms ms           Wait for writes to settle (350 to 10000 ms)
+  --block-service-workers  Block service workers in the browser context
+  --ignore-https-errors    Allow a local HTTPS certificate error
+  --json                   Print a machine-readable report
+  -h, --help               Show this help
+
+Example
+  stateprint record http://localhost:3000/profile --run --write lost.spec.ts`);
     return;
   }
   if (positionals.length !== 1 || !v.run)

@@ -4,45 +4,66 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { specPath, writeSpec } from './spec-file.js';
 
-const help = `Usage: stateprint generate <file.spec.ts> [options]
+const help = `Usage: stateprint <command> [options]
 
-       stateprint --version
-       stateprint demo
-       stateprint record <loopback-url> --run [--write lost.spec.ts] [--help]
-       stateprint explore <file.spec.ts> [--title <text>] [--run [--write]] [--json]
-  --dom             Verify two changed inputs in a successful save request before replay
-  --runtime         Observe one original test before deriving probes (requires --title and --run)
-  --runtime-pair <a,b>    Select two observed input lines
-  --run             Run a trusted test and edit disposable records (explore only)
-  --project <name>  Select one Playwright project for exploration
-  --config <path>   Playwright configuration for exploration
-  --edit-line <n>   Start at this input line and repeat earlier setup in each probe
-  --helper-file <path>    Read an explicitly imported helper from a sibling file
-  --edit-helper <name>   Split a local input helper into separate fields (explore only)
-  --page-object <pair>    Bind a fixture using name=factory or name=new:Class (explore only)
-  --reopen-helper <name>  Repeat an existing open/show helper after each fresh navigation
-  --infer-read            Use the suggested API read after review (explore only)
-  --read-helper <name>    Read persisted values with an existing helper (explore only)
-  --read-fields <paths>   Comma-separated result paths in input order
-  --read-args <names>     Comma-separated arguments (default page, or none)
-  --read-id <path=name>   Require the returned record ID to match a setup value
-  --json            Emit the exploration report as JSON
+  demo                       Try two overlapping edits on a local example
+  generate <file.spec.ts>    Preview tests derived from a Playwright spec
+  explore <file.spec.ts>     Find edit pairs and optionally run them
+  record <loopback-url>      Demonstrate an edit in a local app (needs --run)
 
-Generate and explore default to preview. Generate never runs the source.
-Run dependent Playwright projects first. Explore skips project dependencies.
-Explore --run executes the original and derived tests against disposable data.
-Explore --run --write keeps only stale regressions with passing controls.
+Start with a preview
+  stateprint generate tests/profile.spec.ts --dry-run
+  stateprint explore tests/profile.spec.ts
 
-  --title <text>    Select one exact test title
-  --save <text>     Match a substring in the save locator or an exact helper name
+Use disposable data for record and explore --run. Both can change records.
+Run stateprint <command> --help for options or stateprint --version.`;
+
+const specOptions = `  --title <text>    Select one exact test title
+  --save <text>     Match part of a save locator or an exact helper name
   --ready <css>     Wait for a visible loaded-state marker in each editor
   --reopen <text>   Click this exact button on each new tab, including reads
   --cleanup <name>  Retain one awaited cleanup helper after the click
   --dry-run         Check eligibility without writing
-  --write           Create sibling .stateprint files without replacing any
-  --help            Show this help
+  -h, --help        Show this help`;
 
-Use only trusted specs with disposable data. Review generated tests before running.`;
+const generateHelp = `Usage: stateprint generate <file.spec.ts> [options]
+
+Preview independent edit tests without running the source.
+Review setup and cleanup before running them against disposable data.
+
+  --write           Create a sibling .stateprint file without replacing any
+${specOptions}`;
+
+const exploreHelp = `Usage: stateprint explore <file.spec.ts> [options]
+
+Preview by default. Run one trusted test in one project on disposable data.
+Use --title and --project to narrow the selection when needed.
+Run project dependencies separately.
+
+Run probes
+  --run                   Execute the selected test and probes
+  --write                 With --run, keep stale failures with passing controls
+  --project <name>        Select one Playwright project
+  --config <path>         Use this Playwright configuration
+  --json                  Print a machine-readable report
+  --runtime               Observe one test first (requires --title and --run)
+  --runtime-pair <a,b>    Select two observed input lines
+  --dom                   Match inputs to a save request (implies --runtime)
+
+Reuse existing helpers
+  --edit-line <n>         Start at this input and repeat earlier setup
+  --edit-helper <name>    Split an input helper into separate fields
+  --helper-file <path>    Read an imported sibling file with --edit-helper
+  --page-object <pair>    Bind a fixture with name=factory or name=new:Class
+  --reopen-helper <name>  Repeat an open or show helper on fresh navigation
+  --infer-read            Use the suggested API read after review
+  --read-helper <name>    Read stored values (requires --read-fields)
+  --read-fields <paths>   Comma-separated result paths in input order
+  --read-args <names>     Comma-separated arguments (default page, or none)
+  --read-id <path=name>   Match the returned record ID to a setup value
+
+Select and prepare tests
+${specOptions}`;
 
 const exploreOptions = {
   'edit-line': { type: 'string' },
@@ -91,13 +112,14 @@ async function main() {
       help: { type: 'boolean', short: 'h' },
     },
   });
+  const [command, input] = positionals;
+  const usage = command === 'generate' ? generateHelp : command === 'explore' ? exploreHelp : help;
   if (values.help || !process.argv.slice(2).length) {
-    console.log(help);
+    console.log(usage);
     return;
   }
-  const [command, input] = positionals;
   if ((command !== 'generate' && command !== 'explore') || !input || positionals.length !== 2)
-    throw new Error(help);
+    throw new Error(usage);
   if (values.write && values['dry-run']) throw new Error('Choose --dry-run or --write.');
   const dest = specPath(input);
   if (Object.values(values).some((v) => v === ''))

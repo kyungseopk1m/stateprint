@@ -319,7 +319,22 @@ test('the installed tarball supports both CommonJS and ESM', async (t) => {
     if (typeof new Reporter().onTestEnd !== 'function') process.exit(1);
   `], { cwd });
   const cli = join(installed, manifest.bin.stateprint);
-  assert.match(execFileSync(process.execPath, [cli, '--help'], { cwd, encoding: 'utf8' }), /--dry-run/);
+  const usage = (...args) => execFileSync(process.execPath, [cli, ...args, '--help'], { cwd, encoding: 'utf8' });
+  const overview = usage();
+  assert.match(overview, /--dry-run/);
+  const generate = usage('generate');
+  const explore = usage('explore');
+  assert.match(generate, /--write/);
+  assert.doesNotMatch(generate, /--run|--driver|--runtime/);
+  assert.match(explore, /--runtime-pair/);
+  assert.doesNotMatch(explore, /--driver/);
+  const help = usage('record');
+  assert.match(help, /disposable record/);
+  assert.match(help, /--driver file.mjs --check-save/);
+  assert.match(help, /--inspect-recording/);
+  assert.match(help, /without confirmation/);
+  for (const output of [overview, help, explore, generate, usage('demo')])
+    for (const line of output.split('\n')) assert.ok(line.length <= 80, line);
   const spec = join(cwd, 'sample.spec.ts');
   writeFileSync(spec, `import {test, expect} from 'playwright/test';
     test('edit', async ({page}) => {
