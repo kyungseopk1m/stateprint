@@ -58,7 +58,8 @@ text. Review it locally. The CLI does not copy browser state into the spec.
   replay will block a form containing recognized IDs. Record it again.
   If a hidden ID such as `form_build_id` changes on every page load,
   the demonstration can save once but replay will block the next submission.
-  Use a separate Playwright test for forms with rotating IDs.
+  See [Drupal node forms](#replay-a-drupal-node-edit) for one supported case on `main`.
+  Use a separate Playwright test for other forms with rotating IDs.
 - A change between scenarios stops the run before reset, even if both
   values appeared in the demonstration. An invalid scenario never triggers a reset.
 - A failed final check returns exit 2 at `verify` without writing a spec.
@@ -235,6 +236,7 @@ Each scenario starts with the two demonstrated values. Stateprint resets
 them between cases and edits one field per tab back to its previous value.
 In the control, the second tab opens after the first save. In the stale
 case both tabs open before either save. Fresh editors check the result.
+Use [the reverse order](#start-with-the-other-save-order) to start with the other field.
 The browser reads are evidence of visible state, not an independent database
 check. Background sync, caching or a different record at the same URL can
 invalidate the comparison.
@@ -551,7 +553,8 @@ record identity and any hidden fields that rotate on each visit or save.
 For example, Drupal 11.5.1 issued a new `form_build_id` each time we
 opened a Page from the content list. We verified the first save in
 SQLite, but replay stopped before sending the next submission.
-Use a separate Playwright test when those IDs must change.
+See [Drupal node edits](#replay-a-drupal-node-edit) for an opt-in check on `main`.
+Use a separate Playwright test for other rotating IDs.
 
 This guard applies to intercepted requests from the replaying form tab.
 It does not protect the original demonstration, setup, other tabs,
@@ -673,8 +676,8 @@ read. Project nested results to a flat row in the read helper.
   only for a known unrelated operation such as a read-only lookup sent
   as POST. Leave unknown requests unmatched. Use a dedicated context.
   Only same-origin requests from the main frame are supported.
-- Keep replay-only hooks (`verifyWrites`, `beforeSave`, `backgroundForm`,
-  `isRejected`) out of this module. You can re-export the same `edit`,
+- Keep replay options (`verifyWrites`, `beforeSave`, `backgroundForm`,
+  `drupalNodeId`, `isRejected`) out of this module. You can re-export the same `edit`,
   `open` and `read` from another driver. Do not use `--write`, `--resume`
   or either recording or draft output flag here.
 - The recorder compares two reads before editing, reads again after the
@@ -822,7 +825,7 @@ matches exactly one form in the main document on both visits.
 - `changed` (exit 3) means the names, values or order differed, even if
   the counts agree. Check that both visits reached the same record.
   If an ID rotates, use a separate save check or a custom Playwright
-  test. Keep the replay identity check in place.
+  test. For Drupal, see [node edits](#replay-a-drupal-node-edit).
 - `unchanged` or `none` (exit 0) only describes those visits. For
   example, MediaWiki kept both revision IDs on reopen and changed
   them after a save. A script can also change the submitted fields.
@@ -840,6 +843,53 @@ change on reopen, not lost data. Interrupting the inspection exits 130.
 In a test, use `await inspectForm(context, url, selector, { open })`
 from `stateprint/record` for the same `hiddenIds` and `counts` fields.
 The function throws if it cannot inspect both forms.
+
+### Replay a Drupal node edit
+
+On `main` (unreleased), you can pin a single Drupal node by number.
+If your driver already exports `open`, `edit` and a `read` helper that
+independently reads node 1, add this export to the same module.
+
+```js
+export const drupalNodeId = 1;
+```
+
+Open the canonical `/node/1/edit` page. A destination query is fine if
+it stays the same. The form must submit a single native POST to that
+page. Stateprint checks the editor's own `form_build_id` against the
+outgoing submission on replay. The build ID may differ across visits.
+The form type and other recognized IDs must still match the recording.
+Stateprint leaves the form and the request untouched.
+
+Use the same number when resuming a recording. The generated test
+imports it from your helper. For the API, pass `{ drupalNodeId: 1 }`
+as the last argument to both `capture` and `replay`. The option requires
+a read helper and does not support grouped writes or AJAX saves.
+The demonstration still makes a real edit. Use disposable content.
+
+On Drupal 11.5.1, editing the title and URL alias in sequence preserved
+both changes. In two stale tabs the second save returned HTTP 200 with
+a conflict message. Use [isRejected](#identify-a-rejected-save-with-http-200)
+to check the message in your site's language alongside the stored values.
+The CLI stops at the first confirmed rejection.
+
+### Start with the other save order
+
+On `main` (unreleased), use `--reverse` to start with the second recorded
+field. Each direction still runs its serial control before the stale edit.
+A rejection or inconclusive result still stops the run. This works for
+any supported editor.
+
+If you saved a recording before replay, inspect the side effects and
+restore **both demonstrated values** before trying the other order.
+
+```sh
+npx stateprint record "$EDITOR_URL" --run --driver edit.mjs --resume run.json --reverse --json
+```
+
+The command reuses the edit. It does not repeat the demonstration.
+Use the same browser options as the original run. Omit `--reverse` when
+inspecting an editor, checking one save, drafting or saving a recording.
 
 ### Inspect background requests before editing
 

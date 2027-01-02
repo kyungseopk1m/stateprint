@@ -18,6 +18,7 @@ inspectForm(context, 'http://localhost', 'form').then(report => {
   const counts: readonly [number, number] = report.counts;
 });
 replay(context, recording, 'stale:first', undefined, (request, url) => request.get(url));
+replay(context, recording, 'serial:first', undefined, () => ({}), undefined, { drupalNodeId: 1 });
 leftover(context, recording, undefined, () => ({ name: 'Lee', city: 'York' }));
 
 declare const textPage: import('playwright').Page;

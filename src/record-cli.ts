@@ -34,7 +34,7 @@ function regression(
   blockWorkers: boolean,
 ) {
   const hooks = [recording.batch && 'verifyWrites', recording.beforeSave && 'beforeSave',
-    recording.background && 'backgroundForm']
+    recording.drupalNodeId && 'drupalNodeId', recording.background && 'backgroundForm']
     .filter(Boolean).join(', ');
   const helpers = [hasOpen && 'open', recording.requiresReader && 'read', hooks]
     .filter(Boolean).join(', ');
@@ -107,6 +107,7 @@ export async function record(args: string[]) {
     allowPositionals: true,
     options: {
       run: { type: 'boolean' },
+      reverse: { type: 'boolean' },
       'inspect-form': { type: 'string' },
       'inspect-background': { type: 'string' },
       'check-save': { type: 'boolean' },
@@ -127,7 +128,7 @@ export async function record(args: string[]) {
   });
   if (v.help) {
     console.log(
-      'stateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
+      'stateprint record <loopback-url> --run --inspect-form css [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --inspect-background ms [--helpers file.mjs] [--json]\nstateprint record <loopback-url> --run --driver edit.mjs --check-save [--json]\nstateprint record <loopback-url> --run [--reverse] [--helpers file.mjs | --driver file.mjs] [--settle-ms 1000] [--storage-state file] [--block-service-workers] [--ignore-https-errors] [--write lost.spec.ts | --draft-writes checks.mjs [--expect-status value]] [--save-recording run.json | --resume run.json] [--json]\nUse --reverse to test the second field first. Use --helpers to open or read while you edit. A --driver edits and replays without prompting. With --check-save it edits once and checks saveCheck effects against read without replay. --draft-writes stops after one demonstration. --save-recording pauses after the edit. --resume skips the edit. Both require read.\nUse disposable records only. Repeated saves change both fields. Recordings and tests contain the URL and field values.',
     );
     return;
   }
@@ -138,6 +139,8 @@ export async function record(args: string[]) {
   const duration = v['inspect-background'];
   const form = v['inspect-form'];
   const inspect = form || duration;
+  if (v.reverse && (inspect || v['check-save'] || v['draft-writes'] || v['save-recording']))
+    throw new Error('Use --reverse only when replaying both save orders.');
   if (inspect && ((duration && form) || v.driver || v.write || v.resume || v['draft-writes'] ||
       v['save-recording'] || v['expect-status'] || v['settle-ms'] || v['check-save']))
     throw new Error('Choose one inspection with no edit or recording options.');
@@ -180,7 +183,7 @@ export async function record(args: string[]) {
   const driver = file ? await import(pathToFileURL(resolve(file)).href) : undefined;
   if (check && (!driver?.saveCheck || typeof driver.read !== 'function'))
     throw new Error('Export saveCheck and read for --check-save.');
-  if (check && ['beforeSave', 'verifyWrites', 'backgroundForm', 'isRejected'].some(key => key in driver))
+  if (check && ['beforeSave', 'verifyWrites', 'backgroundForm', 'isRejected', 'drupalNodeId'].some(key => key in driver))
     throw new Error('Use only open, edit, read and saveCheck for --check-save.');
   if (!inspect && !check && driver?.saveCheck) throw new Error('Use --check-save with a saveCheck driver.');
   const edit = v.driver && !v.resume ? driver.edit : undefined;
@@ -207,6 +210,8 @@ export async function record(args: string[]) {
   const rule = backgroundRule(driver?.backgroundForm, new URL(url).origin);
   if (!inspect && rule && !driver?.read) throw new Error('Use a read helper with a background form.');
   if (saved) {
+    if (driver?.drupalNodeId !== saved.recording.drupalNodeId)
+      throw new Error('Resume with the recorded Drupal node ID.');
     if (rule?.digest !== saved.recording.background)
       throw new Error('Resume with the same background form.');
     if (!driver?.read || !!saved.recording.beforeSave !== !!driver.beforeSave)
@@ -230,6 +235,7 @@ export async function record(args: string[]) {
   };
   let backgroundWrites = 0;
   const hooks = {
+    drupalNodeId: driver?.drupalNodeId,
     beforeSave: driver?.beforeSave,
     isRejected: driver?.isRejected,
     verifyWrites: draft ? collect : driver?.verifyWrites,
@@ -452,7 +458,8 @@ export async function record(args: string[]) {
       if (!/^y(es)?$/i.test((await ask(summary(captured), interrupt))?.trim() ?? '')) throw cancelled;
     }
     let expected: RecordedPair = ['demonstrated', 'demonstrated'];
-    for (const side of ['first', 'second'] as const) {
+    const sides = v.reverse ? ['second', 'first'] as const : ['first', 'second'] as const;
+    for (const side of sides) {
       for (const mode of ['serial', 'stale'] as const) {
         const scenario = `${mode}:${side}` as const;
         stage = scenario;

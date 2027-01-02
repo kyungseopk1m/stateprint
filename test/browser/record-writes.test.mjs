@@ -1741,3 +1741,47 @@ test('blocks a rotating form build ID before replay writes', async (t) => {
   });
   assert.equal(writes(), 1);
 });
+
+test('binds Drupal builds to one node, one submission and the original form identity', async t => {
+  const { context, url, edit, read, writes } = await editor(t, 'application/x-www-form-urlencoded');
+  const hooks = { drupalNodeId: 7 };
+  let visits = 0;
+  let change = '';
+  const open = async page => {
+    await page.goto(url + 'node/' + (change === 'node' ? 8 : 7) + '/edit' + (change === 'query' ? '?other' : ''));
+    await page.locator('form').evaluate((form, { change, visit }) => {
+      const build = 'form-' + String(visit).padStart(43, '0');
+      form.insertAdjacentHTML('afterbegin',
+        '<input type="hidden" name="form_id" value="node_page_edit_form">' +
+        '<input type="hidden" name="form_build_id" value="' + build + '">' +
+        '<input type="hidden" name="author_id" value="19">');
+      if (change === 'duplicate') form.append(form.elements.form_build_id.cloneNode());
+      if (change === 'type') form.elements.form_id.value = 'node_article_edit_form';
+      if (change === 'owner') form.elements.author_id.value = '20';
+      if (change === 'input') form.oninput = () => { form.elements.form_build_id.value = 'form-' + 'x'.repeat(43); };
+      if (change === 'late') form.onsubmit = () => { form.elements.form_build_id.value = 'form-' + 'x'.repeat(43); };
+    }, { change, visit: ++visits });
+  };
+  await assert.rejects(capture(context, url, edit, open, undefined, hooks), /with read/);
+  await assert.rejects(capture(context, url, edit, open, read, { drupalNodeId: 8 }), /selected node/);
+  assert.equal(writes(), 0);
+  const { recording } = await capture(context, url, edit, open, read, hooks);
+  assert.equal(recording.drupalNodeId, 7);
+  assert.doesNotMatch(JSON.stringify(recording), /form-0000|node_page_edit_form/);
+  const run = () => replay(context, structuredClone(recording), 'serial:first', open, read, undefined, hooks);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read), /recorded Drupal node ID/);
+  await assert.rejects(replay(context, recording, 'serial:first', open, read, undefined, { drupalNodeId: 8 }),
+    /recorded Drupal node ID/);
+  change = 'input';
+  await assert.rejects(run(), /changed after opening/);
+  change = 'query';
+  await assert.rejects(run(), /destination changed/);
+  for (change of ['node', 'duplicate', 'type', 'owner', 'late']) {
+    await assert.rejects(run(), /selected node|Blocked a form submission/);
+    assert.equal(writes(), 1);
+  }
+  change = '';
+  await run();
+  assert.equal(writes(), 3);
+  assert.equal(context.pages().length, 0);
+});

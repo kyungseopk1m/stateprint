@@ -40,6 +40,7 @@ type Recording = SaveButton & {
   path: string;
   formPost?: true | 'xhr';
   formIdentity?: string;
+  drupalNodeId?: number;
   formQuery?: string;
   task?: string;
   batch?: WriteBatch;
@@ -53,6 +54,7 @@ type Recording = SaveButton & {
 type Reader = (request: BrowserContext['request'], url: string) => unknown;
 type Opener = (page: Page) => Promise<void>;
 type SaveHooks = {
+  drupalNodeId?: number;
   verifyWrites?: VerifyWrites;
   beforeSave?: Opener;
   backgroundForm?: BackgroundForm;
@@ -115,9 +117,7 @@ export async function inspectForm(
   async function sample() {
     const page = await openForInspection(context, target.href, open);
     try {
-      await page.waitForLoadState('domcontentloaded').catch(() => {
-        throw new RecordingError('Could not finish loading the form.');
-      });
+      await waitForFormDocument(page);
       const ids = await page.evaluate(({ selector, idNames, origin }) => {
         if (location.origin !== origin || document.readyState === 'loading') return;
         const forms = document.querySelectorAll(selector);
@@ -477,7 +477,37 @@ function queryDigest(url: URL) {
   if (url.search) return createHash('sha256').update(url.search).digest('hex');
 }
 
-async function formIdentity(request: Request, keys: string[], values: string[], task?: string, span?: true) {
+async function waitForFormDocument(page: Page) {
+  await page.waitForLoadState('domcontentloaded').catch(() => {
+    throw new RecordingError('Could not finish loading the form.');
+  });
+}
+
+type NodeForm = { id: number; action: string; name: string; build: string };
+
+async function nodeForm(page: Page, nodeId: number): Promise<NodeForm> {
+  await waitForFormDocument(page);
+  const form = await page.evaluate(id => {
+    if (document.readyState === 'loading' || location.pathname !== '/node/' + id + '/edit') return;
+    const candidates = Array.from(document.forms).filter(form =>
+      form.method === 'post' && form.action === location.href.split('#')[0]);
+    const editor = candidates[0];
+    if (candidates.length !== 1 || !editor) return;
+    function hidden(name: string) {
+      const field = editor?.elements.namedItem(name);
+      if (field instanceof HTMLInputElement && field.type === 'hidden' &&
+          field.name === name && !field.matches(':disabled')) return field.value;
+    }
+    const name = hidden('form_id');
+    const build = hidden('form_build_id');
+    if (name && /^node_[a-z0-9_]+_edit_form$/.test(name) && build && /^form-[a-zA-Z0-9_-]{43}$/.test(build))
+      return { id, action: editor.action, name, build };
+  }, nodeId);
+  if (!form) throw new RecordingError('Expected one Drupal node edit form for the selected node.');
+  return form;
+}
+
+async function formIdentity(request: Request, keys: string[], values: string[], task?: string, span?: true, node?: NodeForm) {
   const type = request.headers()['content-type'] ?? '';
   const mime = type.split(';')[0]?.trim().toLowerCase();
   const data = request.postData();
@@ -492,6 +522,11 @@ async function formIdentity(request: Request, keys: string[], values: string[], 
   if (!fields.length) throw new RecordingError('Cannot verify the submitted form.');
   if (task && !isDeepStrictEqual(fields.filter(([name]) => name === 'task'), [['task', task]]))
     throw new RecordingError('Unexpected form task.');
+  if (node && (request.url() !== node.action ||
+      !isDeepStrictEqual(fields.filter(([name]) => name === 'form_id'), [['form_id', node.name]]) ||
+      !isDeepStrictEqual(fields.filter(([name]) => name === 'form_build_id'), [['form_build_id', node.build]]) ||
+      keys.includes('form_id') || keys.includes('form_build_id')))
+    throw new RecordingError('The submitted Drupal form does not match the editor.');
   const ids: [string, string][] = [];
   for (const [name, value] of fields) {
     const index = keys.indexOf(name);
@@ -501,12 +536,12 @@ async function formIdentity(request: Request, keys: string[], values: string[], 
       continue;
     }
     if (idNames.some(pattern => pattern.test(name.replace(/[\[\]]+$/, ''))))
-      ids.push([name, value]);
+      ids.push([name, node && name === 'form_build_id' ? '' : value]);
   }
   if (!keys.every((key) => fields.some(([name]) => name === key)))
     throw new RecordingError('Missing value in the submitted form.');
   if (span && !ids.some(([, value]) => value.trim())) return;
-  if (ids.length) return createHash('sha256').update(JSON.stringify(ids)).digest('hex');
+  if (ids.length) return createHash('sha256').update(JSON.stringify(node ? { drupalNodeId: node.id, ids } : ids)).digest('hex');
 }
 
 async function responseFor(request: Request) {
@@ -876,12 +911,14 @@ export async function capture(
   edit: (page: Page) => Promise<void>,
   open?: Opener,
   reader?: Reader,
-  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite }: SaveHooks = {},
+  { drupalNodeId, verifyWrites, beforeSave, backgroundForm, onBackgroundWrite }: SaveHooks = {},
 ): Promise<{ recording: Recording; target: string }> {
   if (beforeSave !== undefined && typeof beforeSave !== 'function')
     throw new RecordingError('Expected a beforeSave helper.');
   if (verifyWrites !== undefined && (typeof verifyWrites !== 'function' || !reader))
     throw new RecordingError('Use verifyWrites with a read helper.');
+  if (drupalNodeId !== undefined && (!Number.isSafeInteger(drupalNodeId) || drupalNodeId < 1 || !reader || verifyWrites))
+    throw new RecordingError('Use a positive Drupal node ID with read and a single form submission.');
   const origin = localUrl(url).origin;
   const background = backgroundRule(backgroundForm, origin);
   if (background && !reader) throw new RecordingError('Use a read helper with a background form.');
@@ -951,6 +988,7 @@ export async function capture(
       }
     });
     const before = reader && (await snapshot(context, url, reader));
+    const node = drupalNodeId === undefined ? undefined : await nodeForm(page, drupalNodeId);
     await edit(page);
     await wait(writeWindowMs);
     if (beforeClick)
@@ -1031,6 +1069,7 @@ export async function capture(
         click.fields.map((field) => field.before),
       );
     await readEditor(context, url, open, async (fresh) => {
+      if (drupalNodeId !== undefined) await nodeForm(fresh, drupalNodeId);
       for (const f of click.fields) {
         f.css = await resolveSelector(fresh, f);
         if ((await input(fresh, f)) !== f.after)
@@ -1051,6 +1090,8 @@ export async function capture(
     const xhr = !!click.span || (click.buttonScope === 'form' && !req.isNavigationRequest());
     if (xhr && ((!click.span && !intercepted) || !reader || req.method() !== 'POST' || req.resourceType() !== 'xhr'))
       throw new RecordingError('Expected a form POST with a read helper for the recorded Save button.');
+    if (node && (!req.isNavigationRequest() || req.method() !== 'POST' || task || batch))
+      throw new RecordingError('Expected one native Drupal node form submission.');
     if (req.isNavigationRequest() || xhr) {
       const target = new URL(req.url());
       if (!click.span && ((!xhr && !submitted) || !click.submitUrl || (target.search && !reader) ||
@@ -1059,7 +1100,7 @@ export async function capture(
           'Use a stable native form POST destination and a read helper for query parameters.',
         );
       formQuery = queryDigest(target);
-      identity = await formIdentity(req, keys, values, task, click.span);
+      identity = await formIdentity(req, keys, values, task, click.span, node);
       if (click.span && !identity)
         throw new RecordingError('A non-button Save needs a record ID in the submitted form.');
     }
@@ -1087,6 +1128,7 @@ export async function capture(
         method: req.method(),
         ...(req.isNavigationRequest() && { formPost: true as const }),
         ...(xhr && { formPost: 'xhr' as const }),
+        ...(drupalNodeId && { drupalNodeId }),
         ...(identity && { formIdentity: identity }),
         ...(formQuery && { formQuery }),
         ...(task && { task }),
@@ -1162,12 +1204,16 @@ export async function replay(
   open?: Opener,
   reader?: Reader,
   expectedStart?: RecordedPair,
-  { verifyWrites, beforeSave, backgroundForm, onBackgroundWrite, isRejected }: SaveHooks & {
+  { drupalNodeId, verifyWrites, beforeSave, backgroundForm, onBackgroundWrite, isRejected }: SaveHooks & {
     isRejected?: (response: Response) => boolean | Promise<boolean>;
   } = {},
 ) {
   if (isRejected !== undefined && (typeof isRejected !== 'function' || !reader))
     throw new RecordingError('Use isRejected with a read helper.');
+  if (drupalNodeId !== r.drupalNodeId || (drupalNodeId !== undefined &&
+      (!Number.isSafeInteger(drupalNodeId) || drupalNodeId < 1 || !reader || !r.requiresReader || !r.formIdentity ||
+       r.path !== '/node/' + drupalNodeId + '/edit' || r.formPost !== true || r.task || r.batch)))
+    throw new RecordingError('Use the recorded Drupal node ID and a read helper.');
   if (r.beforeSave && typeof beforeSave !== 'function')
     throw new RecordingError('A beforeSave helper is required.');
   const background = backgroundRule(backgroundForm, localUrl(r.url).origin);
@@ -1221,6 +1267,7 @@ export async function replay(
       throw new RecordingError('Blocked a form submission with an unexpected destination, transport or payload.');
     if (pending.size) throw new RecordingError('Unexpected write observed.');
   }
+  const builds = new WeakMap<Page, NodeForm>();
   const load = async () => {
     const page = await visit(context, r.url, open);
     let conflict: Request | undefined;
@@ -1236,6 +1283,17 @@ export async function replay(
       if (conflict) precededBy.set(request, conflict);
       pending.add(request);
     });
+    if (drupalNodeId !== undefined) {
+      try {
+        const node = await nodeForm(page, drupalNodeId);
+        if (queryDigest(new URL(node.action)) !== r.formQuery)
+          throw new RecordingError('The Drupal node form destination changed.');
+        builds.set(page, node);
+      } catch (error) {
+        await page.close();
+        throw error;
+      }
+    }
     return page;
   };
   const inspect = async (p: Page) => ({
@@ -1267,6 +1325,9 @@ export async function replay(
   async function submitWrites(page: Page, click: () => Promise<void>, expected: string[]) {
     if (await page.evaluate(() => !!navigator.serviceWorker?.controller))
       throw new RecordingError('A service worker controls the editor. Use --block-service-workers.');
+    const node = builds.get(page);
+    if (drupalNodeId !== undefined && (!node || !isDeepStrictEqual(node, await nodeForm(page, drupalNodeId))))
+      throw new RecordingError('The Drupal node form changed after opening the editor.');
     const requests: Request[] = [];
     const primary = batch?.primary ?? 0;
     let notify: () => void;
@@ -1297,7 +1358,7 @@ export async function replay(
           matches = transport && request.method() === 'POST' && url.pathname === r.path &&
             queryDigest(url) === r.formQuery;
           if (matches) {
-            const id = await formIdentity(request, r.keys, expected, r.task, r.span).catch(() => null);
+            const id = await formIdentity(request, r.keys, expected, r.task, r.span, node).catch(() => null);
             matches = id !== null && id === r.formIdentity;
             if (!matches && id !== null) blocked ||= 'ids';
           }

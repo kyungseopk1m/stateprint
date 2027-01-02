@@ -54,7 +54,7 @@ export async function inspectSave(
     return { status: 'inconclusive', reason, editStarted };
   }
 
-  if (['beforeSave', 'verifyWrites', 'isRejected', 'backgroundForm'].some(key => key in driver))
+  if (['beforeSave', 'verifyWrites', 'isRejected', 'backgroundForm', 'drupalNodeId'].some(key => key in driver))
     return inconclusive('INCOMPATIBLE_HOOKS');
   const { id, effects, identify } = driver.saveCheck;
   const entries = Object.entries(effects);
